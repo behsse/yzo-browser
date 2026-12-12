@@ -10,7 +10,8 @@ const { t } = require("./i18n.cjs");
 const { tabIdOf, waitForTab, windowOf } = require("./views.cjs");
 const { discoverInstalled, localize, readIcon, folderSize, readSettings, writeSettings, loadInstalled } = require("./extension-store.cjs");
 
-const WEB_STORE_DETAIL_URL = "https://chromewebstore.google.com/detail/";
+const WEB_STORE_ORIGIN = "https://chromewebstore.google.com";
+const WEB_STORE_DETAIL_URL = `${WEB_STORE_ORIGIN}/detail/`;
 
 /**
  * Permissions that come with a warning, like Chrome's (install prompt and extension details). The
@@ -201,7 +202,9 @@ async function setupExtensions({ session, getWindow, getUi, getUiOf, profile, pr
   if (!privateMode) await installChromeWebStore({
     session,
     loadExtensions: false,
-    async beforeInstall({ localizedName, manifest }) {
+    async beforeInstall({ localizedName, manifest, frame }) {
+      // Only the Chrome Web Store itself may ask: the name and permissions shown come from the page.
+      if (frame?.origin !== WEB_STORE_ORIGIN) return { action: "deny" };
       const win = getWindow();
       const permissions = describePermissions(manifest);
       const options = {

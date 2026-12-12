@@ -16,5 +16,8 @@ electron/preload.generated.cjs
 # electron-builder output
 release/
 
+# Security audit reports: they describe unfixed weaknesses, keep local, never publish.
+audits/
+
 # Local Claude Code rules and settings
 .claude/

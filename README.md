@@ -199,6 +199,10 @@ Each loaded tab is a native `WebContentsView` managed by the main process ([elec
 - Certificates: Chromium verifies them as usual; Yzo only records the certificate each host presented, to show it on request.
 - Site permissions are denied by default, except fullscreen, clipboard write, pointer lock and key system access (DRM).
 - A corrupted or unknown state file is ignored at startup: the app starts from a fresh state instead of crashing.
+- Cookies are encrypted on disk with the system keychain (DPAPI on Windows, Keychain on macOS, Secret Service on Linux), like Chrome's: another program cannot read the sessions from the `Cookies` file. Packaged builds flip Electron's fuses for this (`scripts/after-pack.cjs`); development runs use the stock binary and keep plaintext cookies in `%APPDATA%\Yzo Dev`.
+- Packaged builds cannot be turned into a Node.js runtime (`ELECTRON_RUN_AS_NODE`, `NODE_OPTIONS`, `--inspect`), only load their own `app.asar`, and refuse to start if it was modified (integrity hash embedded at build time).
+- Packaged builds refuse to start with switches that hand the browser to another program or weaken it: remote debugging (it reads every cookie in clear text), `--no-sandbox`, `--disable-web-security`, `--ignore-certificate-errors` and the like.
+- Extensions: only `https://chromewebstore.google.com` itself can ask to install one (the stock library also accepted look-alike hosts such as `chromewebstore.google.com.example.net`), and an extension's messages are checked against the extension that really sent them. Both fixes are pnpm patches in [patches/](patches/).
 
 ## Known limitations
 
@@ -208,7 +212,7 @@ Each loaded tab is a native `WebContentsView` managed by the main process ([elec
 - Extensions: `chrome.runtime.onInstalled` does not fire under Electron; extensions that only create their context menus at that moment will have none. Chrome APIs not covered by Electron or `electron-chrome-extensions` remain unavailable.
 - Arc's default shortcuts could not be extracted from the binary. The ones above follow Chromium's and Arc's public conventions.
 - Without an EVS account, builds keep castLabs' development VMP signature: Netflix refuses playback.
-- Private browsing: Chromium still writes its own files (GPU caches, local settings) to a throwaway profile under `userData/Private profiles/`, deleted the next time a private window opens. Extensions allowed in private browsing need an on-disk session there; it is wiped when the window closes.
+- Private browsing: Chromium still writes its own files (GPU caches, local settings) to a throwaway profile under `userData/Private profiles/`, deleted the next time Yzo or a private window starts. Extensions allowed in private browsing need an on-disk session there; it is wiped when the window closes.
 - Builds are unsigned until a certificate is provided: SmartScreen (Windows) and Gatekeeper (macOS) warn at install.
 
 ## License

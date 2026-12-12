@@ -25,7 +25,14 @@
     "onlyBuiltDependencies": [
       "electron",
       "esbuild"
-    ]
+    ],
+    "overrides": {
+      "adm-zip": "0.6.1"
+    },
+    "patchedDependencies": {
+      "electron-chrome-web-store@0.13.0": "patches/electron-chrome-web-store@0.13.0.patch",
+      "electron-chrome-extensions@4.9.0": "patches/electron-chrome-extensions@4.9.0.patch"
+    }
   },
   "dependencies": {
     "@ghostery/adblocker-electron": "2.20.1",
@@ -35,12 +42,13 @@
     "koffi": "3.3.3"
   },
   "devDependencies": {
+    "@electron/fuses": "1.8.0",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.1.1",
     "concurrently": "10.0.5",
     "cross-env": "10.1.0",
-    "electron": "github:castlabs/electron-releases#v43.7.7+wvcus",
+    "electron": "github:castlabs/electron-releases#v43.8.13+wvcus",
     "electron-builder": "26.17.0",
     "react": "19.3.0",
     "react-dom": "19.3.0",
@@ -74,7 +82,7 @@
       "LICENSE"
     ],
     "asar": true,
-    "electronVersion": "43.7.7+wvcus",
+    "electronVersion": "43.8.13+wvcus",
     "electronDownload": {
       "mirror": "https://github.com/castlabs/electron-releases/releases/download/"
     },

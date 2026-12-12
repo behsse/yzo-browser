@@ -91,11 +91,7 @@ function deleteClosedPrivateProfiles(root) {
  */
 function launchPrivateInstance() {
   const root = privateProfilesRoot();
-  try {
-    deleteClosedPrivateProfiles(root);
-  } catch (error) {
-    console.warn("[private] cleanup failed:", error);
-  }
+  cleanUpPrivateProfiles();
   const profile = path.join(root, crypto.randomUUID());
   fs.mkdirSync(profile, { recursive: true });
   const widevine = path.join(app.getPath("userData"), "WidevineCdm");
@@ -106,10 +102,23 @@ function launchPrivateInstance() {
 }
 
 /**
+ * Deletes the profiles of private instances that are closed. A private window that crashed or was
+ * killed leaves its profile (with its cookies, when extensions ran there): it goes at the next start
+ * of Yzo, not only at the next private window.
+ */
+function cleanUpPrivateProfiles() {
+  try {
+    deleteClosedPrivateProfiles(privateProfilesRoot());
+  } catch (error) {
+    console.warn("[private] cleanup failed:", error);
+  }
+}
+
+/**
  * Marks this private instance's profile as in use, so other instances do not delete it.
  */
 function claimPrivateProfile() {
   fs.writeFileSync(path.join(app.getPath("userData"), PID_FILE), String(process.pid));
 }
 
-module.exports = { isPrivateInstance, launchPrivateInstance, claimPrivateProfile, mainProfilePath };
+module.exports = { isPrivateInstance, launchPrivateInstance, claimPrivateProfile, cleanUpPrivateProfiles, mainProfilePath };

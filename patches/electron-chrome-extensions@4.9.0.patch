@@ -1,0 +1,102 @@
+diff --git a/dist/cjs/index.js b/dist/cjs/index.js
+index b4242b0b847d33d8544832bfb2d8723a884a3072..e354c04aec6286fc3855d7519ca392391d22d7f1 100644
+--- a/dist/cjs/index.js
++++ b/dist/cjs/index.js
+@@ -2251,6 +2251,17 @@ var shortenValues = (k, v) => typeof v === "string" && v.length > 128 ? v.substr
+ import_debug8.default.formatters.r = (value) => {
+   return value ? JSON.stringify(value, shortenValues, "  ") : value;
+ };
++// Yzo: the extension a message claims to come from must be the one that sent it. The id is chosen by
++// the renderer; a compromised page could otherwise use another extension's permissions or events.
++var senderMatchesExtension = (event, extensionId) => {
++  if (!extensionId) return true;
++  const expected = `chrome-extension://${extensionId}`;
++  if (event.type === "service-worker") {
++    const scope = event.serviceWorker?.scope;
++    return typeof scope === "string" && (scope === expected || scope.startsWith(expected + "/"));
++  }
++  return event.senderFrame?.origin === expected;
++};
+ var getSessionFromEvent = (event) => {
+   if (event.type === "service-worker") {
+     return event.session;
+@@ -2277,6 +2288,7 @@ var RoutingDelegate = class _RoutingDelegate {
+       return observer?.onExtensionMessage(event, void 0, handlerName, ...args);
+     };
+     this.onAddListener = (event, extensionId, eventName) => {
++      if (!senderMatchesExtension(event, extensionId)) return;
+       const observer = this.sessionMap.get(getSessionFromEvent(event));
+       const listener = event.type === "frame" ? {
+         type: event.type,
+@@ -2289,6 +2301,7 @@ var RoutingDelegate = class _RoutingDelegate {
+       return observer?.addListener(listener, extensionId, eventName);
+     };
+     this.onRemoveListener = (event, extensionId, eventName) => {
++      if (!senderMatchesExtension(event, extensionId)) return;
+       const observer = this.sessionMap.get(getSessionFromEvent(event));
+       const listener = event.type === "frame" ? {
+         type: event.type,
+@@ -2460,6 +2473,12 @@ var ExtensionRouter = class {
+       throw new Error(`${handlerName} does not support calling from a remote session`);
+     }
+     const extension = extensionId ? eventSessionExtensions.getExtension(extensionId) : void 0;
++    if (!senderMatchesExtension(event, extensionId)) {
++      throw new Error(`${handlerName} was not sent by extension '${extensionId}'`);
++    }
++    if (!extension && eventSession === session2) {
++      throw new Error(`${handlerName} needs an extension context in the extensions' session`);
++    }
+     if (!extension && handler.extensionContext) {
+       throw new Error(`${handlerName} was sent from an unknown extension context`);
+     }
+diff --git a/dist/esm/index.mjs b/dist/esm/index.mjs
+index dc598ce8f74c1e813c4014ecf8fc6ca5809f4ba5..e14ee4a97587ddefeb7c5c1e3d40d459379082a7 100644
+--- a/dist/esm/index.mjs
++++ b/dist/esm/index.mjs
+@@ -2214,6 +2214,17 @@ var shortenValues = (k, v) => typeof v === "string" && v.length > 128 ? v.substr
+ debug8.formatters.r = (value) => {
+   return value ? JSON.stringify(value, shortenValues, "  ") : value;
+ };
++// Yzo: the extension a message claims to come from must be the one that sent it. The id is chosen by
++// the renderer; a compromised page could otherwise use another extension's permissions or events.
++var senderMatchesExtension = (event, extensionId) => {
++  if (!extensionId) return true;
++  const expected = `chrome-extension://${extensionId}`;
++  if (event.type === "service-worker") {
++    const scope = event.serviceWorker?.scope;
++    return typeof scope === "string" && (scope === expected || scope.startsWith(expected + "/"));
++  }
++  return event.senderFrame?.origin === expected;
++};
+ var getSessionFromEvent = (event) => {
+   if (event.type === "service-worker") {
+     return event.session;
+@@ -2240,6 +2251,7 @@ var RoutingDelegate = class _RoutingDelegate {
+       return observer?.onExtensionMessage(event, void 0, handlerName, ...args);
+     };
+     this.onAddListener = (event, extensionId, eventName) => {
++      if (!senderMatchesExtension(event, extensionId)) return;
+       const observer = this.sessionMap.get(getSessionFromEvent(event));
+       const listener = event.type === "frame" ? {
+         type: event.type,
+@@ -2252,6 +2264,7 @@ var RoutingDelegate = class _RoutingDelegate {
+       return observer?.addListener(listener, extensionId, eventName);
+     };
+     this.onRemoveListener = (event, extensionId, eventName) => {
++      if (!senderMatchesExtension(event, extensionId)) return;
+       const observer = this.sessionMap.get(getSessionFromEvent(event));
+       const listener = event.type === "frame" ? {
+         type: event.type,
+@@ -2423,6 +2436,12 @@ var ExtensionRouter = class {
+       throw new Error(`${handlerName} does not support calling from a remote session`);
+     }
+     const extension = extensionId ? eventSessionExtensions.getExtension(extensionId) : void 0;
++    if (!senderMatchesExtension(event, extensionId)) {
++      throw new Error(`${handlerName} was not sent by extension '${extensionId}'`);
++    }
++    if (!extension && eventSession === session2) {
++      throw new Error(`${handlerName} needs an extension context in the extensions' session`);
++    }
+     if (!extension && handler.extensionContext) {
+       throw new Error(`${handlerName} was sent from an unknown extension context`);
+     }

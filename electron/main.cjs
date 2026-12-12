@@ -11,13 +11,46 @@ const { createAccount, AccountError } = require("./account.cjs");
 const { readArc, countTabs, EXTENSION_ID } = require("./arc-import.cjs");
 const { resolveFavicon } = require("./favicon.cjs");
 const { startNativeWindowDrag } = require("./window-drag.cjs");
-const { isPrivateInstance, launchPrivateInstance, claimPrivateProfile, mainProfilePath } = require("./private-mode.cjs");
+const { isPrivateInstance, launchPrivateInstance, claimPrivateProfile, cleanUpPrivateProfiles, mainProfilePath } = require("./private-mode.cjs");
 const { setupShield } = require("./shield.cjs");
 const { hasPrivateExtensions } = require("./extension-store.cjs");
 const { createSiteInfo } = require("./site-info.cjs");
 const { setupDownloads } = require("./downloads.cjs");
 const { createUpdater } = require("./updater.cjs");
 const { t } = require("./i18n.cjs");
+
+/**
+ * Chromium switches that would hand the browser to another program on the computer: the debugging
+ * port and pipe read every cookie and page in clear text (the on-disk encryption does not help then),
+ * the others turn off the sandbox, site isolation or certificate checks. Chrome refuses remote
+ * debugging on its real profile for the same reason. Development runs keep them.
+ */
+const FORBIDDEN_SWITCHES = [
+  "remote-debugging-port",
+  "remote-debugging-pipe",
+  "remote-debugging-address",
+  "remote-allow-origins",
+  "no-sandbox",
+  "disable-web-security",
+  "disable-site-isolation-trials",
+  "ignore-certificate-errors",
+  "ignore-certificate-errors-spki-list",
+  "allow-insecure-localhost",
+  "user-data-dir-for-debugging",
+];
+
+/**
+ * Tells whether the packaged app was started with a switch from FORBIDDEN_SWITCHES.
+ * @returns {boolean} True when Yzo must not start.
+ */
+function hasForbiddenSwitch() {
+  return app.isPackaged && FORBIDDEN_SWITCHES.some((name) => app.commandLine.hasSwitch(name));
+}
+
+if (hasForbiddenSwitch()) {
+  console.error("Yzo refuses to start with debugging or security-disabling switches.");
+  app.exit(1);
+}
 
 // Development runs keep their own profile (%APPDATA%\Yzo Dev), apart from the installed Yzo's
 // (%APPDATA%\Yzo): both would otherwise share tabs, extensions, settings and the account. An explicit
@@ -851,6 +884,8 @@ app.whenReady().then(async () => {
     createWindow();
     return;
   }
+  // Profiles left by private windows that did not close normally.
+  cleanUpPrivateProfiles();
   account = createAccount({ userDataPath: app.getPath("userData"), defaultServerUrl: DEFAULT_SYNC_URL });
   // Extensions load before the first tab exists so every tab is registered with them.
   try {
