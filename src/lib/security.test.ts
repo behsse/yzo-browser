@@ -148,3 +148,15 @@ describe("packaged build", () => {
     expect(main).toMatch(/DEFAULT_SYNC_URL = app\.isPackaged \? PRODUCTION_SYNC_URL/);
   });
 });
+
+describe("notices", () => {
+  const { noticePage } = require("../../electron/notice.cjs");
+
+  it("escapes the site name and only links to the action placeholder", () => {
+    const html = decodeURIComponent(noticePage('<img src=x onerror="alert(1)"> is full screen', "Allow").slice("data:text/html;charset=utf-8,".length));
+    expect(html).not.toContain("<img");
+    expect(html).toContain("&#60;img");
+    expect([...html.matchAll(/href="([^"]+)"/g)].map((m) => m[1])).toEqual(["https://yzo-notice.invalid/action"]);
+    expect(html).not.toMatch(/<script/i);
+  });
+});

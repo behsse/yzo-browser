@@ -18,6 +18,7 @@ const { createSiteInfo } = require("./site-info.cjs");
 const { setupDownloads } = require("./downloads.cjs");
 const { createUpdater } = require("./updater.cjs");
 const { setupSafeBrowsing } = require("./safe-browsing.cjs");
+const { createNotice } = require("./notice.cjs");
 const { t } = require("./i18n.cjs");
 
 /**
@@ -372,6 +373,74 @@ function popupWindowOptions(parent) {
   };
 }
 
+/** How long a click or key press lets a page open one window or tab, like Chrome's user activation. */
+const ACTIVATION_MS = 5000;
+/** Input that counts as the user acting on the page. */
+const ACTIVATING_INPUT = new Set(["mouseDown", "mouseUp", "rawKeyDown", "keyDown", "touchStart", "touchEnd", "gestureTap"]);
+/** Time of the last user input per page (webContents id); 0 once used to open a window. */
+const lastActivation = new Map();
+/** Sites the user let open popups without a click, until Yzo quits. */
+const popupSites = new Set();
+
+/**
+ * Site of a page, as shown to the user.
+ * @param {string} url Page address.
+ * @returns {string} Host, or "".
+ */
+function hostOf(url) {
+  try {
+    return new URL(url).host;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Remembers when the user last clicked or typed in a page (pop-up blocker).
+ * @param {Electron.WebContents} contents Tab, Peek or popup contents.
+ */
+function trackActivation(contents) {
+  contents.on("input-event", (_event, input) => {
+    if (ACTIVATING_INPUT.has(input.type)) lastActivation.set(contents.id, Date.now());
+  });
+  contents.once("destroyed", () => lastActivation.delete(contents.id));
+}
+
+/**
+ * Pop-up blocker: a page opens a window or tab only right after a click or key press of the user,
+ * once per input (a click cannot open a burst of windows), unless the user allowed its site.
+ * @param {Electron.WebContents} contents Page asking to open a window.
+ * @returns {boolean} Whether it may.
+ */
+function mayOpenWindow(contents) {
+  if (popupSites.has(hostOf(contents.getURL()))) return true;
+  const at = lastActivation.get(contents.id) ?? 0;
+  if (Date.now() - at > ACTIVATION_MS) return false;
+  lastActivation.set(contents.id, 0);
+  return true;
+}
+
+/**
+ * Tells the user a popup was blocked, with a way to allow the site (the blocked address then opens in
+ * a new tab).
+ * @param {Electron.WebContents} contents Page whose popup was blocked.
+ * @param {string} url Address it wanted to open.
+ */
+function reportBlockedPopup(contents, url) {
+  const host = hostOf(contents.getURL());
+  const views = contextOfWindow(windowOf(contents))?.views;
+  if (!host || !views) return;
+  views.notify(t("popup.blocked", { host }), {
+    actionLabel: t("popup.allow"),
+    ms: 6000,
+    onAction: () => {
+      popupSites.add(host);
+      if (threatOf(url)) return;
+      uiFor(contents)?.send("tab:open", { url, background: false });
+    },
+  });
+}
+
 /**
  * Decides what happens when a page opens a new window. Real popups are kept as windows because
  * OAuth flows need `window.opener` to send the result back to the page; destroying that link (by
@@ -380,8 +449,13 @@ function popupWindowOptions(parent) {
  * @param {Electron.WebContents} contents Page that may open windows (tab or popup).
  */
 function routeWindowOpen(contents) {
+  trackActivation(contents);
   contents.setWindowOpenHandler(({ url, disposition }) => {
     if (!isNavigableUrl(url)) return { action: "deny" };
+    if (!mayOpenWindow(contents)) {
+      reportBlockedPopup(contents, url);
+      return { action: "deny" };
+    }
     // A listed popup is not opened; a new tab opens and shows the warning page.
     if (disposition === "new-window" && threatOf(url)) return { action: "deny" };
     if (disposition === "new-window") return { action: "allow", overrideBrowserWindowOptions: popupWindowOptions(windowOf(contents)) };
@@ -402,6 +476,41 @@ function refuseBluetooth(contents) {
     callback("");
   });
 }
+
+/** Answers given for client certificates, per site, until Yzo quits (fingerprint, or "" for none). */
+const certificateChoices = new Map();
+
+// A site asking for a client certificate (TLS client authentication): Electron would send the first
+// certificate of the system store without asking, which tells the site who the user is. Yzo asks, with
+// "Don't send" as the default, and remembers the answer for the site until it quits.
+app.on("select-client-certificate", (event, contents, url, certificates, callback) => {
+  event.preventDefault();
+  const host = hostOf(url);
+  const remembered = certificateChoices.get(host);
+  if (remembered !== undefined) {
+    callback(certificates.find((c) => c.fingerprint === remembered));
+    return;
+  }
+  const shown = certificates.slice(0, 5);
+  const win = windowOf(contents) ?? currentContext()?.win ?? null;
+  const options = {
+    type: /** @type {const} */ ("question"),
+    buttons: [...shown.map((c) => `${c.subjectName} (${c.issuerName})`), t("clientCert.none")],
+    defaultId: shown.length,
+    cancelId: shown.length,
+    noLink: true,
+    title: t("clientCert.title"),
+    message: t("clientCert.message", { host }),
+    detail: t("clientCert.detail"),
+  };
+  (win ? electron.dialog.showMessageBox(win, options) : electron.dialog.showMessageBox(options))
+    .then(({ response }) => {
+      const chosen = shown[response];
+      certificateChoices.set(host, chosen?.fingerprint ?? "");
+      callback(chosen);
+    })
+    .catch(() => callback());
+});
 
 // Every web contents (tabs, popups, extension pages and popups, the UI): no Bluetooth device and no
 // <webview> guest, whoever asks.
@@ -440,12 +549,39 @@ function guardThreats(contents) {
 }
 
 /**
+ * Shows a popup's site in its title bar instead of the page's title, which the page chooses: popups
+ * have no address bar, and a fake "Sign in with Google" window would otherwise look genuine.
+ * @param {BrowserWindow} popup Popup window.
+ */
+function showPopupAddress(popup) {
+  const update = () => {
+    if (popup.isDestroyed()) return;
+    const url = popup.webContents.getURL();
+    const host = hostOf(url) || url || "about:blank";
+    popup.setTitle(url.startsWith("http:") ? `${t("site.notSecure")} — ${host}` : host);
+  };
+  popup.on("page-title-updated", (event) => event.preventDefault());
+  popup.webContents.on("did-navigate", update);
+  popup.webContents.on("did-navigate-in-page", update);
+  popup.webContents.on("did-start-navigation", (event) => {
+    if (event.isMainFrame && !event.isSameDocument) update();
+  });
+  update();
+}
+
+/**
  * Locks down a popup window: same scheme filter as tabs, nested popups follow the same rules.
  * @param {BrowserWindow} popup Popup window created for a page.
  */
 function setupPopup(popup) {
   popup.setMenu(null);
   guardThreats(popup.webContents);
+  showPopupAddress(popup);
+  // Full screen in a popup gets the same notice as in a tab.
+  const notice = createNotice(() => (popup.isDestroyed() ? null : popup));
+  popup.webContents.on("enter-html-full-screen", () => notice.show(t("fullscreen.notice", { host: hostOf(popup.webContents.getURL()) || "?" })));
+  popup.webContents.on("leave-html-full-screen", () => notice.hide());
+  popup.on("resize", () => notice.place());
   popup.webContents.on("will-navigate", (event, url) => {
     if (!isNavigableUrl(url)) event.preventDefault();
   });

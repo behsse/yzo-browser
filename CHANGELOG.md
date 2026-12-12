@@ -4,6 +4,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [S
 
 ## [Unreleased]
 
+### Added
+
+- Pop-up blocker: a site can only open a window or a tab right after you click or press a key, one per click. A blocked popup shows a notice with "Always allow on this site".
+
+### Security
+
+- Popups show their site in the title bar instead of the page's title, so a fake sign-in window cannot pass for Google's or your bank's.
+- Fullscreen in a popup shows the same notice as in a tab.
+- A site asking for a client certificate no longer gets the first one of your system silently: Yzo asks, with "Don't send" as the default.
+- Each release now starts the packaged app on Windows, macOS and Linux before it is published: a build that does not open stays a draft.
+
 ## [0.13.1] - 2026-12-12
 
 ### Fixed

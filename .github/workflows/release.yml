@@ -110,6 +110,20 @@ jobs:
           [ -z "$APPLE_ID" ] && unset APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
           pnpm build && pnpm exec electron-builder ${{ matrix.target }} "${extra[@]}" --publish always
 
+      # Starts the packaged app and waits for its interface (scripts/smoke-test.mjs). A build that does
+      # not start fails here, and the release stays a draft: installed builds never see it.
+      - name: Smoke test the packaged app
+        shell: bash
+        run: |
+          if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
+            # Ubuntu 24.04 restricts the user namespaces Chromium's sandbox needs; a display for the window.
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            sudo apt-get install -y xvfb >/dev/null
+            xvfb-run -a node scripts/smoke-test.mjs release
+          else
+            node scripts/smoke-test.mjs release
+          fi
+
   publish:
     # Runs only when every build succeeded: a failed one leaves the draft for a re-run.
     needs: build
