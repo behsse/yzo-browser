@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [S
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-12
+
 ### Security
 
 - Malware and phishing lists now also cover what a page loads: a script, image or other request to a listed address is cancelled, on every site.
