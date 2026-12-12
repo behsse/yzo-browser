@@ -11,6 +11,7 @@
 const { View, WebContentsView, app, dialog } = require("electron");
 const path = require("node:path");
 const { dominantColor } = require("./page-color.cjs");
+const { t } = require("./i18n.cjs");
 
 const PEEK_ID = "__peek__";
 const ID_PATTERN = /^[\w-]{1,64}$/;
@@ -50,6 +51,34 @@ function toBounds(value) {
 const COLOR_STRIP_HEIGHT = 4;
 /** Wait after a page settles before reading its color (late styles, fades). */
 const COLOR_DELAY_MS = 350;
+
+/** How long the full-screen notice stays on screen. */
+const NOTICE_MS = 4000;
+const NOTICE_WIDTH = 520;
+const NOTICE_HEIGHT = 44;
+
+/**
+ * Escapes text for an HTML document.
+ * @param {string} text Raw text.
+ * @returns {string} Text safe inside an element.
+ */
+function escapeHtml(text) {
+  return text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
+}
+
+/**
+ * Page of the full-screen notice: the site's host and how to leave, like Chrome's. Static, without
+ * script.
+ * @param {string} text Notice text.
+ * @returns {string} data: URL.
+ */
+function noticePage(text) {
+  const html = `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:transparent;overflow:hidden}
+div{box-sizing:border-box;height:100%;display:flex;align-items:center;justify-content:center;padding:0 18px;border-radius:12px;
+background:rgba(24,24,28,.92);color:#fff;font:500 14px system-ui,-apple-system,"Segoe UI",sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}</style>
+<div>${escapeHtml(text)}</div>`;
+  return "data:text/html;charset=utf-8," + encodeURIComponent(html);
+}
 
 /** Zoom steps, like Chrome's. */
 const ZOOM_FACTORS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
@@ -191,6 +220,8 @@ function resyncOthers(changed) {
  * @param {() => Electron.WebContents | null} options.getUi Returns the UI renderer's contents.
  * @param {string} options.partition Session partition shared by all tabs.
  * @param {(url: string) => boolean} options.isNavigableUrl URL allow-list check.
+ * @param {(url: string) => string | null} [options.checkUrl] Malware and phishing check: the threat of a
+ *   listed address, which is then not loaded (the UI shows its warning page).
  * @param {(contents: Electron.WebContents) => void} options.setupContents Applies page-level policy
  *   (shortcuts, popups, scheme filter, context menu) to a new view's contents.
  * @param {ViewHooks} [options.hooks] Lifecycle callbacks (used to expose tabs to extensions).
@@ -205,7 +236,7 @@ function resyncOthers(changed) {
  *   destroyAll(): void,
  * }}
  */
-function createViewManager({ getWindow, getUi, partition, isNavigableUrl, setupContents, hooks = {} }) {
+function createViewManager({ getWindow, getUi, partition, isNavigableUrl, checkUrl = () => null, setupContents, hooks = {} }) {
   /** @type {Map<string, WebContentsView>} */
   const views = new Map();
   /** @type {Map<string, Bounds | null>} */
@@ -240,6 +271,55 @@ function createViewManager({ getWindow, getUi, partition, isNavigableUrl, setupC
   let fullScreenId = null;
   /** Whether the window was already full screen before the page asked for it (then it stays so). */
   let windowWasFullScreen = false;
+  /**
+   * Notice shown over a page that went full screen: its host and "press Esc to exit". A page covering
+   * the whole window could otherwise draw a fake address bar or sign-in window unnoticed.
+   * @type {WebContentsView | null}
+   */
+  let notice = null;
+  let noticeTimer = null;
+
+  /** Removes the full-screen notice. */
+  const hideNotice = () => {
+    clearTimeout(noticeTimer);
+    noticeTimer = null;
+    if (!notice) return;
+    const win = getWindow();
+    if (win && !win.isDestroyed()) win.contentView.removeChildView(notice);
+    if (!notice.webContents.isDestroyed()) notice.webContents.close();
+    notice = null;
+  };
+
+  /** Puts the notice at the top center of the window, above everything. */
+  const placeNotice = () => {
+    const win = getWindow();
+    if (!notice || !win || win.isDestroyed()) return;
+    const { width } = win.getContentBounds();
+    const noticeWidth = Math.min(NOTICE_WIDTH, Math.max(0, width - 32));
+    notice.setBounds({ x: Math.round((width - noticeWidth) / 2), y: 24, width: noticeWidth, height: NOTICE_HEIGHT });
+    win.contentView.addChildView(notice);
+  };
+
+  /**
+   * Shows the notice for a page that just went full screen.
+   * @param {Electron.WebContents} contents Full-screen page.
+   */
+  const showNotice = (contents) => {
+    hideNotice();
+    const win = getWindow();
+    if (!win || win.isDestroyed()) return;
+    let host = "";
+    try {
+      host = new URL(contents.getURL()).host;
+    } catch {
+      // Unknown page: the notice still says how to leave.
+    }
+    notice = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false } });
+    notice.setBackgroundColor("#00000000");
+    notice.webContents.loadURL(noticePage(t("fullscreen.notice", { host: host || "?" }))).catch(() => {});
+    placeNotice();
+    noticeTimer = setTimeout(hideNotice, NOTICE_MS);
+  };
 
   /**
    * Sends a message to the UI renderer if the window is alive.
@@ -331,7 +411,9 @@ function createViewManager({ getWindow, getUi, partition, isNavigableUrl, setupC
       for (const resolve of tabWaiters.get(id) ?? []) resolve(contents);
       tabWaiters.delete(id);
     }
-    contents.loadURL(isNavigableUrl(url) ? url : "about:blank").catch(() => {});
+    const threat = isNavigableUrl(url) ? checkUrl(url) : null;
+    contents.loadURL(isNavigableUrl(url) && !threat ? url : "about:blank").catch(() => {});
+    if (threat) send({ type: "blocked", url, threat, from: "" });
     return view;
   };
 
@@ -456,6 +538,7 @@ function createViewManager({ getWindow, getUi, partition, isNavigableUrl, setupC
     view.setBorderRadius(0);
     if (!win.isFullScreen()) win.setFullScreen(true);
     apply();
+    showNotice(view.webContents);
   };
 
   /** Gives the full-screen page back its slot and the window its previous state. */
@@ -463,6 +546,7 @@ function createViewManager({ getWindow, getUi, partition, isNavigableUrl, setupC
     const id = fullScreenId;
     if (id === null) return;
     fullScreenId = null;
+    hideNotice();
     const view = views.get(id);
     if (view) view.setBorderRadius(VIEW_RADIUS);
     const win = getWindow();
@@ -496,8 +580,10 @@ function createViewManager({ getWindow, getUi, partition, isNavigableUrl, setupC
       const rect = fullScreenBounds();
       if (rect) fullScreenView.setBounds(rect);
       fullScreenView.setVisible(true);
-      // Above every other view (other pages, the UI, Peek, menus) while it lasts.
+      // Above every other view (other pages, the UI, Peek, menus) while it lasts; only its notice
+      // goes above it.
       win.contentView.addChildView(fullScreenView);
+      placeNotice();
       return;
     }
     for (const [id, view] of views) {
@@ -656,9 +742,13 @@ function createViewManager({ getWindow, getUi, partition, isNavigableUrl, setupC
         case "reload":
           contents.reload();
           return undefined;
-        case "load":
-          if (typeof arg === "string" && isNavigableUrl(arg)) contents.loadURL(arg).catch(() => {});
+        case "load": {
+          if (typeof arg !== "string" || !isNavigableUrl(arg)) return undefined;
+          const threat = checkUrl(arg);
+          if (threat) toUi("tab:event", { tabId: id, type: "blocked", url: arg, threat, from: checkUrl(contents.getURL()) ? "" : contents.getURL() });
+          else contents.loadURL(arg).catch(() => {});
           return undefined;
+        }
         case "devtools":
           contents.openDevTools({ mode: "detach" });
           return undefined;
@@ -700,6 +790,7 @@ function createViewManager({ getWindow, getUi, partition, isNavigableUrl, setupC
      * show again.
      */
     destroyAll() {
+      hideNotice();
       managers.delete(internals);
       for (const id of [...views.keys()]) destroyView(id);
       resyncOthers(internals);

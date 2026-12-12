@@ -58,6 +58,8 @@ contextBridge.exposeInMainWorld("yzo", {
   },
   importArc: () => ipcRenderer.invoke("arc:import"),
   resolveFavicon: (url) => ipcRenderer.invoke("favicon:resolve", url),
+  faviconImage: (url) => ipcRenderer.invoke("favicon:image", url),
+  allowUnsafeSite: (url) => ipcRenderer.invoke("safeBrowsing:allow", url),
   showMenu: (entries, x, y) => ipcRenderer.invoke("menu:popup", entries, x, y),
   syncViews: (payload) => ipcRenderer.send("views:sync", payload),
   // Tabs shown here whose page another window has on screen; bring it here or go to that window.

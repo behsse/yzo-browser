@@ -10,7 +10,7 @@ let locale;
  * @returns {"en" | "fr"} "fr" on French systems, otherwise "en".
  */
 function currentLocale() {
-  locale ??= app.getLocale().toLowerCase().split(/[-_]/)[0] === "fr" ? "fr" : "en";
+  locale ??= (app?.getLocale?.() ?? "en").toLowerCase().split(/[-_]/)[0] === "fr" ? "fr" : "en";
   return locale;
 }
 

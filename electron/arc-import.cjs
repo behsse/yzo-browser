@@ -170,21 +170,37 @@ function parseArcSidebar(json, faviconCacheDir = null) {
 }
 
 /**
- * Lists the Chrome Web Store extensions installed in Arc's default profile.
+ * Lists the Chrome Web Store extensions installed in Arc's default profile, with the manifest of the
+ * newest version on disk (shown in the import confirmation).
  * @param {string} dataDir Arc data folder.
- * @returns {string[]} Extension ids.
+ * @returns {{ id: string, dir: string, manifest: chrome.runtime.Manifest }[]} Extensions.
  */
 function listArcExtensions(dataDir) {
+  const root = path.join(dataDir, "User Data", "Default", "Extensions");
+  let ids = [];
   try {
-    return fs.readdirSync(path.join(dataDir, "User Data", "Default", "Extensions")).filter((name) => EXTENSION_ID.test(name));
+    ids = fs.readdirSync(root).filter((name) => EXTENSION_ID.test(name));
   } catch {
     return [];
   }
+  const found = [];
+  for (const id of ids) {
+    try {
+      const versions = fs.readdirSync(path.join(root, id)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      const dir = path.join(root, id, versions.at(-1));
+      const file = path.join(dir, "manifest.json");
+      if (fs.statSync(file).size > MAX_FILE_BYTES) continue;
+      found.push({ id, dir, manifest: JSON.parse(fs.readFileSync(file, "utf8")) });
+    } catch {
+      // Damaged install: not imported.
+    }
+  }
+  return found;
 }
 
 /**
  * Reads everything "Import from Arc" brings over.
- * @returns {(ArcSidebar & { extensions: string[] }) | null} Data, or null when Arc's data is missing or unreadable.
+ * @returns {(ArcSidebar & { extensions: ReturnType<typeof listArcExtensions> }) | null} Data, or null when Arc's data is missing or unreadable.
  */
 function readArc() {
   const dir = findArcDataDir();

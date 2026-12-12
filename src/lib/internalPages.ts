@@ -23,7 +23,22 @@ export type InternalPage =
   | { kind: "extensionDetails"; id: string }
   | { kind: "settings"; section: SettingsSection }
   | { kind: "downloads" }
+  | { kind: "blocked"; url: string; threat: "malware" | "phishing"; from: string }
   | { kind: "notFound" };
+
+const BLOCKED_PATTERN = /^yzo:\/\/blocked\/?\?/i;
+
+/**
+ * Address of the warning page shown instead of a malware or phishing site.
+ * @param url Listed address the tab was going to.
+ * @param threat What the lists say about it.
+ * @param from Page the tab was on (for "Back to safety"), or "".
+ * @returns yzo://blocked?…
+ */
+export function blockedPageUrl(url: string, threat: string, from: string): string {
+  const params = new URLSearchParams({ url, threat: threat === "phishing" ? "phishing" : "malware", from: /^https?:/i.test(from) ? from : "" });
+  return `yzo://blocked?${params.toString()}`;
+}
 
 /**
  * Whether a tab URL is one of Yzo's own pages.
@@ -54,6 +69,14 @@ export function parseInternalUrl(url: string): InternalPage {
   const extensions = EXTENSIONS_PATTERN.exec(url);
   if (extensions) return extensions[1] ? { kind: "extensionDetails", id: extensions[1].toLowerCase() } : { kind: "extensions" };
   if (DOWNLOADS_PATTERN.test(url)) return { kind: "downloads" };
+  if (BLOCKED_PATTERN.test(url)) {
+    const params = new URLSearchParams(url.slice(url.indexOf("?") + 1));
+    const target = params.get("url") ?? "";
+    if (/^https?:\/\//i.test(target)) {
+      const from = params.get("from") ?? "";
+      return { kind: "blocked", url: target, threat: params.get("threat") === "phishing" ? "phishing" : "malware", from: /^https?:\/\//i.test(from) ? from : "" };
+    }
+  }
   const settings = SETTINGS_PATTERN.exec(url);
   if (settings) {
     const section = (settings[1] ?? SETTINGS_SECTIONS[0]).toLowerCase();

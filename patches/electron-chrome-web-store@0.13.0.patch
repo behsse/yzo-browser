@@ -12,10 +12,112 @@ index 94fb2b4c5d240bc80aba0d8e72b526b12684daf9..40f171a22a48238fa565c2f39823a71b
      setupChromeWebStoreApi();
    }
 diff --git a/dist/cjs/browser/index.js b/dist/cjs/browser/index.js
-index 4580b782dcf28a2d8d9ec2f0318276365cf2b957..4a17cb55a0711e3b57bbb0651e096b11ca56e7ec 100644
+index 4580b782dcf28a2d8d9ec2f0318276365cf2b957..f8185a594eed60e794393c8f9e6c850ad58bdda9 100644
 --- a/dist/cjs/browser/index.js
 +++ b/dist/cjs/browser/index.js
-@@ -1275,7 +1275,7 @@ function registerWebStoreApi(webStoreState) {
+@@ -1019,6 +1019,7 @@ function parseCrx(buffer) {
+   let extensionId;
+   let publicKey;
+   if (version === 2) {
++    throw new Error("CRX2 packages are not accepted");
+     const pubKeyLength = buffer.readUInt32LE(8);
+     const sigLength = buffer.readUInt32LE(12);
+     publicKey = buffer.subarray(16, 16 + pubKeyLength);
+@@ -1037,6 +1038,28 @@ function parseCrx(buffer) {
+     if (!keyProof) {
+       throw new Error("Invalid CRX key");
+     }
++    // Yzo: the developer key's signature must cover the signed header and the archive (CRX3 format,
++    // as Chrome checks it). Without it, anyone able to answer the download could serve any contents.
++    if (!keyProof.signature || !crxFileHeader.signed_header_data) {
++      throw new Error("Unsigned CRX");
++    }
++    const signedLength = Buffer.alloc(4);
++    signedLength.writeUInt32LE(crxFileHeader.signed_header_data.length);
++    const signedMessage = Buffer.concat([
++      Buffer.from("CRX3 SignedData\x00", "latin1"),
++      signedLength,
++      crxFileHeader.signed_header_data,
++      contents
++    ]);
++    const signatureValid = (0, import_node_crypto.verify)(
++      "sha256",
++      signedMessage,
++      { key: keyProof.public_key, format: "der", type: "spki" },
++      keyProof.signature
++    );
++    if (!signatureValid) {
++      throw new Error("Invalid CRX signature");
++    }
+     extensionId = declaredCrxId;
+     publicKey = keyProof.public_key;
+   }
+@@ -1071,7 +1094,7 @@ async function downloadCrx(url, dest) {
+   const downloadStream = import_node_stream.Readable.fromWeb(response.body);
+   await (0, import_promises.pipeline)(downloadStream, fileStream);
+ }
+-async function downloadExtensionFromURL(url, extensionsDir, expectedExtensionId) {
++async function downloadExtensionFromURL(url, extensionsDir, expectedExtensionId, verifyManifest) {
+   d2("downloading %s", url);
+   const installUuid = crypto.randomUUID();
+   const crxPath = path3.join(os.tmpdir(), `electron-cws-download_${installUuid}.crx`);
+@@ -1085,9 +1108,19 @@ async function downloadExtensionFromURL(url, extensionsDir, expectedExtensionId)
+     }
+     const unpackedPath = path3.join(extensionsDir, crx.extensionId, installUuid);
+     await fs2.promises.mkdir(unpackedPath, { recursive: true });
+-    const manifest = await unpackCrx(crx, unpackedPath);
+-    if (!manifest.version) {
+-      throw new Error("Installed extension is missing manifest version");
++    let manifest;
++    try {
++      manifest = await unpackCrx(crx, unpackedPath);
++      if (!manifest.version) {
++        throw new Error("Installed extension is missing manifest version");
++      }
++      // Yzo: the embedder checks the real manifest before the extension can ever run.
++      if (verifyManifest && !await verifyManifest(manifest)) {
++        throw new Error("Extension manifest rejected");
++      }
++    } catch (error) {
++      await fs2.promises.rm(unpackedPath, { recursive: true, force: true });
++      throw error;
+     }
+     const versionedPath = path3.join(extensionsDir, crx.extensionId, `${manifest.version}_0`);
+     await fs2.promises.rename(unpackedPath, versionedPath);
+@@ -1096,9 +1129,9 @@ async function downloadExtensionFromURL(url, extensionsDir, expectedExtensionId)
+     await fs2.promises.rm(crxPath, { force: true });
+   }
+ }
+-async function downloadExtension(extensionId, extensionsDir) {
++async function downloadExtension(extensionId, extensionsDir, verifyManifest) {
+   const url = getExtensionCrxURL(extensionId);
+-  return await downloadExtensionFromURL(url, extensionsDir, extensionId);
++  return await downloadExtensionFromURL(url, extensionsDir, extensionId, verifyManifest);
+ }
+ async function installExtension(extensionId, opts = {}) {
+   d2("installing %s", extensionId);
+@@ -1118,7 +1151,7 @@ async function installExtension(extensionId, opts = {}) {
+       opts.loadExtensionOptions
+     );
+   }
+-  const extensionPath = await downloadExtension(extensionId, extensionsPath);
++  const extensionPath = await downloadExtension(extensionId, extensionsPath, opts.verifyManifest);
+   const extension = await sessionExtensions.loadExtension(extensionPath, opts.loadExtensionOptions);
+   d2("installed %s", extensionId);
+   return extension;
+@@ -1253,7 +1286,10 @@ async function beginInstall({ sender, senderFrame }, state, details) {
+       }
+     }
+     state.installing.add(extensionId);
+-    await installExtension(extensionId, state);
++    await installExtension(extensionId, {
++      ...state,
++      verifyManifest: state.verifyManifest ? (real) => state.verifyManifest({ id: extensionId, reason: "install", shown: manifest, manifest: real }) : void 0
++    });
+     return { result: Result.SUCCESS };
+   } catch (error) {
+     console.error("Extension installation failed:", error);
+@@ -1275,7 +1311,7 @@ function registerWebStoreApi(webStoreState) {
        import_electron3.ipcMain.handle(channel, async function handleWebStoreIpc(event, ...args) {
          d3("received %s", channel);
          const senderOrigin = event.senderFrame?.origin;
@@ -24,11 +126,159 @@ index 4580b782dcf28a2d8d9ec2f0318276365cf2b957..4a17cb55a0711e3b57bbb0651e096b11
            d3("ignoring webstore request from %s", senderOrigin);
            return;
          }
+@@ -1512,6 +1548,7 @@ async function fetchAvailableUpdates(extensions) {
+   }
+   return updates;
+ }
++var gVerifyManifest;
+ async function updateExtension(session, update) {
+   const sessionExtensions = session.extensions || session;
+   const extensionId = update.id;
+@@ -1529,7 +1566,8 @@ async function updateExtension(session, update) {
+     return;
+   }
+   const extensionsPath = path4.join(oldExtension.path, "..", "..");
+-  const updatePath = await downloadExtensionFromURL(update.url, extensionsPath, extensionId);
++  const verifyUpdate = gVerifyManifest ? (real) => gVerifyManifest({ id: extensionId, reason: "update", previous: oldExtension.manifest, manifest: real }) : void 0;
++  const updatePath = await downloadExtensionFromURL(update.url, extensionsPath, extensionId, verifyUpdate);
+   d4("downloaded update %s@%s", extensionId, update.version);
+   if (sessionExtensions.getExtension(extensionId)) {
+     sessionExtensions.removeExtension(extensionId);
+@@ -1628,6 +1666,8 @@ async function installChromeWebStore(opts = {}) {
+   const autoUpdate = typeof opts.autoUpdate === "boolean" ? opts.autoUpdate : true;
+   const minimumManifestVersion = typeof opts.minimumManifestVersion === "number" ? opts.minimumManifestVersion : 3;
+   const beforeInstall = typeof opts.beforeInstall === "function" ? opts.beforeInstall : void 0;
++  const verifyManifest = typeof opts.verifyManifest === "function" ? opts.verifyManifest : void 0;
++  gVerifyManifest = verifyManifest;
+   const webStoreState = {
+     session,
+     extensionsPath,
+@@ -1635,7 +1675,8 @@ async function installChromeWebStore(opts = {}) {
+     allowlist: opts.allowlist ? new Set(opts.allowlist) : void 0,
+     denylist: opts.denylist ? new Set(opts.denylist) : void 0,
+     minimumManifestVersion,
+-    beforeInstall
++    beforeInstall,
++    verifyManifest
+   };
+   const preloadPath = resolvePreloadPath(opts.modulePath);
+   if ("registerPreloadScript" in session) {
 diff --git a/dist/esm/browser/index.mjs b/dist/esm/browser/index.mjs
-index 85ba0e0023ea491e8d07b9a8effd01cfc89ee977..939b25595a831ca4cf3b35e9fc924f08c9a8d3b6 100644
+index 85ba0e0023ea491e8d07b9a8effd01cfc89ee977..79ab21a0831a75f0a535c7bdc9b2c2a520afe652 100644
 --- a/dist/esm/browser/index.mjs
 +++ b/dist/esm/browser/index.mjs
-@@ -552,7 +552,7 @@ function registerWebStoreApi(webStoreState) {
+@@ -128,7 +128,7 @@ function readSignedDataField(tag, obj, pbf) {
+ }
+ 
+ // src/browser/id.ts
+-import { createHash } from "node:crypto";
++import { createHash, verify as verifySignature } from "node:crypto";
+ function convertHexadecimalToIDAlphabet(id) {
+   let result = "";
+   for (const ch of id) {
+@@ -296,6 +296,7 @@ function parseCrx(buffer) {
+   let extensionId;
+   let publicKey;
+   if (version === 2) {
++    throw new Error("CRX2 packages are not accepted");
+     const pubKeyLength = buffer.readUInt32LE(8);
+     const sigLength = buffer.readUInt32LE(12);
+     publicKey = buffer.subarray(16, 16 + pubKeyLength);
+@@ -314,6 +315,28 @@ function parseCrx(buffer) {
+     if (!keyProof) {
+       throw new Error("Invalid CRX key");
+     }
++    // Yzo: the developer key's signature must cover the signed header and the archive (CRX3 format,
++    // as Chrome checks it). Without it, anyone able to answer the download could serve any contents.
++    if (!keyProof.signature || !crxFileHeader.signed_header_data) {
++      throw new Error("Unsigned CRX");
++    }
++    const signedLength = Buffer.alloc(4);
++    signedLength.writeUInt32LE(crxFileHeader.signed_header_data.length);
++    const signedMessage = Buffer.concat([
++      Buffer.from("CRX3 SignedData\x00", "latin1"),
++      signedLength,
++      crxFileHeader.signed_header_data,
++      contents
++    ]);
++    const signatureValid = verifySignature(
++      "sha256",
++      signedMessage,
++      { key: keyProof.public_key, format: "der", type: "spki" },
++      keyProof.signature
++    );
++    if (!signatureValid) {
++      throw new Error("Invalid CRX signature");
++    }
+     extensionId = declaredCrxId;
+     publicKey = keyProof.public_key;
+   }
+@@ -348,7 +371,7 @@ async function downloadCrx(url, dest) {
+   const downloadStream = Readable.fromWeb(response.body);
+   await pipeline(downloadStream, fileStream);
+ }
+-async function downloadExtensionFromURL(url, extensionsDir, expectedExtensionId) {
++async function downloadExtensionFromURL(url, extensionsDir, expectedExtensionId, verifyManifest) {
+   d2("downloading %s", url);
+   const installUuid = crypto.randomUUID();
+   const crxPath = path3.join(os.tmpdir(), `electron-cws-download_${installUuid}.crx`);
+@@ -362,9 +385,19 @@ async function downloadExtensionFromURL(url, extensionsDir, expectedExtensionId)
+     }
+     const unpackedPath = path3.join(extensionsDir, crx.extensionId, installUuid);
+     await fs2.promises.mkdir(unpackedPath, { recursive: true });
+-    const manifest = await unpackCrx(crx, unpackedPath);
+-    if (!manifest.version) {
+-      throw new Error("Installed extension is missing manifest version");
++    let manifest;
++    try {
++      manifest = await unpackCrx(crx, unpackedPath);
++      if (!manifest.version) {
++        throw new Error("Installed extension is missing manifest version");
++      }
++      // Yzo: the embedder checks the real manifest before the extension can ever run.
++      if (verifyManifest && !await verifyManifest(manifest)) {
++        throw new Error("Extension manifest rejected");
++      }
++    } catch (error) {
++      await fs2.promises.rm(unpackedPath, { recursive: true, force: true });
++      throw error;
+     }
+     const versionedPath = path3.join(extensionsDir, crx.extensionId, `${manifest.version}_0`);
+     await fs2.promises.rename(unpackedPath, versionedPath);
+@@ -373,9 +406,9 @@ async function downloadExtensionFromURL(url, extensionsDir, expectedExtensionId)
+     await fs2.promises.rm(crxPath, { force: true });
+   }
+ }
+-async function downloadExtension(extensionId, extensionsDir) {
++async function downloadExtension(extensionId, extensionsDir, verifyManifest) {
+   const url = getExtensionCrxURL(extensionId);
+-  return await downloadExtensionFromURL(url, extensionsDir, extensionId);
++  return await downloadExtensionFromURL(url, extensionsDir, extensionId, verifyManifest);
+ }
+ async function installExtension(extensionId, opts = {}) {
+   d2("installing %s", extensionId);
+@@ -395,7 +428,7 @@ async function installExtension(extensionId, opts = {}) {
+       opts.loadExtensionOptions
+     );
+   }
+-  const extensionPath = await downloadExtension(extensionId, extensionsPath);
++  const extensionPath = await downloadExtension(extensionId, extensionsPath, opts.verifyManifest);
+   const extension = await sessionExtensions.loadExtension(extensionPath, opts.loadExtensionOptions);
+   d2("installed %s", extensionId);
+   return extension;
+@@ -530,7 +563,10 @@ async function beginInstall({ sender, senderFrame }, state, details) {
+       }
+     }
+     state.installing.add(extensionId);
+-    await installExtension(extensionId, state);
++    await installExtension(extensionId, {
++      ...state,
++      verifyManifest: state.verifyManifest ? (real) => state.verifyManifest({ id: extensionId, reason: "install", shown: manifest, manifest: real }) : void 0
++    });
+     return { result: Result.SUCCESS };
+   } catch (error) {
+     console.error("Extension installation failed:", error);
+@@ -552,7 +588,7 @@ function registerWebStoreApi(webStoreState) {
        ipcMain.handle(channel, async function handleWebStoreIpc(event, ...args) {
          d3("received %s", channel);
          const senderOrigin = event.senderFrame?.origin;
@@ -37,3 +287,40 @@ index 85ba0e0023ea491e8d07b9a8effd01cfc89ee977..939b25595a831ca4cf3b35e9fc924f08
            d3("ignoring webstore request from %s", senderOrigin);
            return;
          }
+@@ -789,6 +825,7 @@ async function fetchAvailableUpdates(extensions) {
+   }
+   return updates;
+ }
++var gVerifyManifest;
+ async function updateExtension(session, update) {
+   const sessionExtensions = session.extensions || session;
+   const extensionId = update.id;
+@@ -806,7 +843,8 @@ async function updateExtension(session, update) {
+     return;
+   }
+   const extensionsPath = path4.join(oldExtension.path, "..", "..");
+-  const updatePath = await downloadExtensionFromURL(update.url, extensionsPath, extensionId);
++  const verifyUpdate = gVerifyManifest ? (real) => gVerifyManifest({ id: extensionId, reason: "update", previous: oldExtension.manifest, manifest: real }) : void 0;
++  const updatePath = await downloadExtensionFromURL(update.url, extensionsPath, extensionId, verifyUpdate);
+   d4("downloaded update %s@%s", extensionId, update.version);
+   if (sessionExtensions.getExtension(extensionId)) {
+     sessionExtensions.removeExtension(extensionId);
+@@ -905,6 +943,8 @@ async function installChromeWebStore(opts = {}) {
+   const autoUpdate = typeof opts.autoUpdate === "boolean" ? opts.autoUpdate : true;
+   const minimumManifestVersion = typeof opts.minimumManifestVersion === "number" ? opts.minimumManifestVersion : 3;
+   const beforeInstall = typeof opts.beforeInstall === "function" ? opts.beforeInstall : void 0;
++  const verifyManifest = typeof opts.verifyManifest === "function" ? opts.verifyManifest : void 0;
++  gVerifyManifest = verifyManifest;
+   const webStoreState = {
+     session,
+     extensionsPath,
+@@ -912,7 +952,8 @@ async function installChromeWebStore(opts = {}) {
+     allowlist: opts.allowlist ? new Set(opts.allowlist) : void 0,
+     denylist: opts.denylist ? new Set(opts.denylist) : void 0,
+     minimumManifestVersion,
+-    beforeInstall
++    beforeInstall,
++    verifyManifest
+   };
+   const preloadPath = resolvePreloadPath(opts.modulePath);
+   if ("registerPreloadScript" in session) {

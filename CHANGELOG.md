@@ -4,6 +4,25 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [S
 
 ## [Unreleased]
 
+### Added
+
+- Protection against malware and phishing sites: addresses are checked on your computer against public lists (URLhaus, OpenPhish, PhishTank) updated twice a day. A dangerous page shows a warning instead of loading, with "Back to safety"; dangerous downloads are cancelled. No address is sent anywhere.
+- Opening a downloaded program, script or installer asks first, and a site that starts several downloads in a row needs your permission once.
+- Fullscreen shows a short notice naming the site, so a page cannot pretend to be Yzo or Windows.
+
+### Security
+
+- Updates are signed: Yzo only installs an update whose signature matches its own key, so a file replaced on the release page is refused.
+- Downloaded files are marked as coming from the internet (Mark of the Web on Windows, quarantine on macOS), so SmartScreen, Office and Gatekeeper check them.
+- Extensions: a package asking more permissions than the install prompt showed is refused, an update asking more needs your approval, and Chrome Web Store packages must carry a valid signature. Importing from Arc now lists each extension with its permissions and can leave them out.
+- Favicons are loaded by Yzo itself, never from your local network, and the interface no longer loads remote images.
+- WebHID, WebUSB, Web Serial and Web Bluetooth are refused, and sites can no longer read the state of permissions they were not given.
+- Release workflow hardened: actions pinned to a commit, tests run with a read-only token. Build tools updated; `pnpm audit` reports no known vulnerability.
+
+### Changed
+
+- `pnpm dev` no longer needs concurrently, wait-on and cross-env (`scripts/dev.mjs`).
+
 ## [0.12.0] - 2026-12-12
 
 ### Security

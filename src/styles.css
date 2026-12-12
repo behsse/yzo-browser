@@ -2557,3 +2557,66 @@ button.link {
 button:disabled {
   opacity: 0.5;
 }
+
+/* Warning page shown instead of a malware or phishing site (yzo://blocked). */
+.blocked-page {
+  max-width: 560px;
+  padding-top: 72px;
+  justify-items: start;
+}
+
+.blocked-page h1 {
+  margin: 0;
+  font-size: 26px;
+}
+
+.blocked-page p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.blocked-icon {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  background: #d93025;
+  color: #fff;
+}
+
+.blocked-icon svg {
+  width: 30px;
+  height: 30px;
+}
+
+.blocked-url {
+  max-width: 100%;
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  word-break: break-all;
+  opacity: 0.75;
+}
+
+.internal-page .blocked-back {
+  background: #d93025;
+  color: #fff;
+}
+
+.internal-page .blocked-back:hover {
+  background: #b3261e;
+}
+
+.internal-page .blocked-continue {
+  height: auto;
+  padding: 0;
+  background: none;
+  font-size: 12px;
+  text-decoration: underline;
+  opacity: 0.6;
+}
+
+.internal-page .blocked-continue:hover {
+  background: none;
+  opacity: 1;
+}

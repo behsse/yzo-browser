@@ -14,7 +14,7 @@ import { ArchivePanel } from "./ui/ArchivePanel";
 import { CommandBar } from "./ui/CommandBar";
 import { ExtensionsPanel } from "./ui/ExtensionsPanel";
 import { SitePanel } from "./ui/SitePanel";
-import { DOWNLOADS_URL } from "./lib/internalPages";
+import { blockedPageUrl, DOWNLOADS_URL } from "./lib/internalPages";
 import { DownloadsPanel } from "./ui/DownloadsPanel";
 import { ContextMenu } from "./ui/ContextMenu";
 import { ICON_PATHS } from "./ui/Icon";
@@ -310,6 +310,9 @@ export function App() {
           break;
         case "focus":
           dispatch({ type: "activate", id: event.tabId, now });
+          break;
+        case "blocked":
+          dispatch({ type: "updateTab", id: event.tabId, url: blockedPageUrl(event.url, event.threat, event.from), now });
           break;
       }
     });

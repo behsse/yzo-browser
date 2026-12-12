@@ -51,7 +51,9 @@ export type TabEvent =
   /** Background color at the top of the page, "#rrggbb" (split pane bars take it). */
   | { tabId: string; type: "color"; color: string }
   | { tabId: string; type: "focus" }
-  | { tabId: string; type: "attached"; webContentsId: number };
+  | { tabId: string; type: "attached"; webContentsId: number }
+  /** The page was going to a malware or phishing address, which did not load. */
+  | { tabId: string; type: "blocked"; url: string; threat: "malware" | "phishing"; from: string };
 
 /** Result of an account IPC call: a value, or a stable error code for the UI. */
 export type AccountResult<T> = { ok: true; value: T } | { ok: false; code: string };
@@ -138,6 +140,10 @@ export interface YzoBridge {
   showMenu(entries: (NativeMenuEntry | "separator")[], x: number, y: number): Promise<number | null>;
   /** Finds the icon of a site without opening it; null when none was found. */
   resolveFavicon(url: string): Promise<string | null>;
+  /** Loads an icon URL a page declared, in the tabs' session; resolves to a data URL or null. */
+  faviconImage(url: string): Promise<string | null>;
+  /** "Continue anyway" on the warning page: lets a listed site load until Yzo quits. */
+  allowUnsafeSite(url: string): Promise<boolean>;
   /** Reads Arc's data after a confirmation dialog; extensions install in the background. */
   importArc(): Promise<{ status: "notFound" | "cancelled" | "imported"; data?: import("./state/types").ArcImportData; extensions?: number } | null>;
   /** Starts a private instance of Yzo in its own process (electron/private-mode.cjs). */

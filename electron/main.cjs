@@ -4,19 +4,20 @@ const { app, BaseWindow, WebContentsView, ipcMain, Menu, clipboard, screen, sess
 const path = require("node:path");
 const fs = require("node:fs");
 const shortcuts = require("../shared/shortcuts.json");
-const { createViewManager, windowOf, windowOfTab } = require("./views.cjs");
+const { createViewManager, windowOf, windowOfTab, tabIdOf } = require("./views.cjs");
 const { createMenuPopup } = require("./menu-popup.cjs");
-const { setupExtensions } = require("./extensions.cjs");
+const { setupExtensions, describePermissions } = require("./extensions.cjs");
 const { createAccount, AccountError } = require("./account.cjs");
 const { readArc, countTabs, EXTENSION_ID } = require("./arc-import.cjs");
-const { resolveFavicon } = require("./favicon.cjs");
+const { resolveFavicon, faviconImage } = require("./favicon.cjs");
 const { startNativeWindowDrag } = require("./window-drag.cjs");
 const { isPrivateInstance, launchPrivateInstance, claimPrivateProfile, cleanUpPrivateProfiles, mainProfilePath } = require("./private-mode.cjs");
 const { setupShield } = require("./shield.cjs");
-const { hasPrivateExtensions } = require("./extension-store.cjs");
+const { hasPrivateExtensions, localize } = require("./extension-store.cjs");
 const { createSiteInfo } = require("./site-info.cjs");
 const { setupDownloads } = require("./downloads.cjs");
 const { createUpdater } = require("./updater.cjs");
+const { setupSafeBrowsing } = require("./safe-browsing.cjs");
 const { t } = require("./i18n.cjs");
 
 /**
@@ -130,6 +131,31 @@ let shield = null;
 let siteInfo = null;
 /** @type {ReturnType<typeof setupDownloads> | null} */
 let downloads = null;
+/** @type {ReturnType<typeof setupSafeBrowsing> | null} */
+let safeBrowsing = null;
+
+/**
+ * Threat of an address in the malware and phishing lists (electron/safe-browsing.cjs).
+ * @param {string} url Address about to load.
+ * @returns {string | null} "malware", "phishing" or null.
+ */
+function threatOf(url) {
+  return safeBrowsing?.check(url) ?? null;
+}
+
+/**
+ * Stops a page from going to a listed address and has its tab show the warning page instead.
+ * @param {Electron.WebContents} contents Page (tab, Peek or popup).
+ * @param {string} url Listed address.
+ * @param {string} threat Its threat.
+ */
+function showThreat(contents, url, threat) {
+  const tabId = tabIdOf(contents);
+  // "Back to safety" must not lead to another listed page.
+  const current = contents.getURL();
+  const from = threatOf(current) ? "" : current;
+  if (tabId) uiFor(contents)?.send("tab:event", { tabId, type: "blocked", url, threat, from });
+}
 
 /** Official Yzo sync server (private yzo-cloud deployment). */
 const PRODUCTION_SYNC_URL = "https://yzo-browser-backend.vercel.app";
@@ -353,6 +379,8 @@ function popupWindowOptions(parent) {
 function routeWindowOpen(contents) {
   contents.setWindowOpenHandler(({ url, disposition }) => {
     if (!isNavigableUrl(url)) return { action: "deny" };
+    // A listed popup is not opened; a new tab opens and shows the warning page.
+    if (disposition === "new-window" && threatOf(url)) return { action: "deny" };
     if (disposition === "new-window") return { action: "allow", overrideBrowserWindowOptions: popupWindowOptions(windowOf(contents)) };
     uiFor(contents)?.send("tab:open", { url, background: disposition === "background-tab" });
     return { action: "deny" };
@@ -361,11 +389,60 @@ function routeWindowOpen(contents) {
 }
 
 /**
+ * Refuses Web Bluetooth: Yzo has no device picker, and Electron picks the first device found when the request
+ * is not handled. No page gets a device (see lockDownDevices for the other device APIs).
+ * @param {Electron.WebContents} contents Page or popup contents.
+ */
+function refuseBluetooth(contents) {
+  contents.on("select-bluetooth-device", (event, _devices, callback) => {
+    event.preventDefault();
+    callback("");
+  });
+}
+
+// Every web contents (tabs, popups, extension pages and popups, the UI): no Bluetooth device and no
+// <webview> guest, whoever asks.
+app.on("web-contents-created", (_event, contents) => {
+  refuseBluetooth(contents);
+  contents.on("will-attach-webview", (event) => event.preventDefault());
+});
+
+/**
+ * Keeps a page away from listed malware and phishing addresses: links, redirects and frames to them
+ * do not load, and a tab shows the warning page in their place.
+ * @param {Electron.WebContents} contents Tab, Peek or popup contents.
+ */
+function guardThreats(contents) {
+  const guard = (event, url, isMainFrame) => {
+    const threat = threatOf(url);
+    if (!threat) return;
+    event.preventDefault();
+    if (isMainFrame) showThreat(contents, url, threat);
+  };
+  contents.on("will-frame-navigate", (event) => guard(event, event.url, event.isMainFrame));
+  contents.on("will-redirect", (event) => guard(event, event.url, event.isMainFrame));
+  // Navigations the events above do not see (back and forward through history, reloads): stopped as
+  // soon as they start.
+  // Stopping inside the event crashes Electron: done right after it.
+  contents.on("did-start-navigation", (event) => {
+    if (!event.isMainFrame || event.isSameDocument) return;
+    const threat = threatOf(event.url);
+    if (!threat) return;
+    setImmediate(() => {
+      if (contents.isDestroyed()) return;
+      contents.stop();
+      showThreat(contents, event.url, threat);
+    });
+  });
+}
+
+/**
  * Locks down a popup window: same scheme filter as tabs, nested popups follow the same rules.
  * @param {BrowserWindow} popup Popup window created for a page.
  */
 function setupPopup(popup) {
   popup.setMenu(null);
+  guardThreats(popup.webContents);
   popup.webContents.on("will-navigate", (event, url) => {
     if (!isNavigableUrl(url)) event.preventDefault();
   });
@@ -388,9 +465,12 @@ function setupPageContents(guest) {
 
   routeWindowOpen(guest);
 
+
   guest.on("will-navigate", (event, url) => {
     if (!isNavigableUrl(url)) event.preventDefault();
   });
+
+  guardThreats(guest);
 
   guest.on("context-menu", (_event, params) => {
     const win = windowOf(guest) ?? currentContext()?.win;
@@ -476,6 +556,7 @@ function createWindow() {
     getUi: () => (ui.webContents.isDestroyed() ? null : ui.webContents),
     partition: PARTITION,
     isNavigableUrl,
+    checkUrl: threatOf,
     setupContents: setupPageContents,
     // Every tab page is exposed to extensions as a Chrome tab of the window it is in.
     hooks: {
@@ -649,27 +730,43 @@ async function importFromArc() {
   const win = currentContext()?.win;
   if (!arc || !win) return { status: "notFound" };
   const installed = new Set((await extensionController?.list())?.map((ext) => ext.id) ?? []);
-  const extensions = arc.extensions.filter((id) => EXTENSION_ID.test(id) && !installed.has(id));
+  const extensions = arc.extensions.filter((ext) => EXTENSION_ID.test(ext.id) && !installed.has(ext.id));
   const tabs = arc.spaces.reduce((sum, space) => sum + countTabs(space.pinned) + countTabs(space.today), 0) + arc.favorites.length;
+  // Each extension is listed with its permissions, like the Web Store prompt the import skips.
+  const lines = [];
+  for (const ext of extensions) {
+    const name = (await localize(ext.dir, ext.manifest, ext.manifest.name)) || ext.id;
+    const permissions = describePermissions(ext.manifest);
+    lines.push(`• ${name}: ${permissions.length ? permissions.join(", ") : t("arcImport.noPermissions")}`);
+  }
+  const detail = t("arcImport.detail", { spaces: arc.spaces.length, tabs, extensions: extensions.length }) + (lines.length ? `\n\n${t("arcImport.extensionsList")}\n${lines.join("\n")}` : "");
+  const buttons = extensions.length
+    ? [t("arcImport.import"), t("arcImport.importWithoutExtensions"), t("common.cancel")]
+    : [t("arcImport.import"), t("common.cancel")];
   const { response } = await electron.dialog.showMessageBox(win, {
     type: "question",
-    buttons: [t("arcImport.import"), t("common.cancel")],
+    buttons,
     defaultId: 0,
-    cancelId: 1,
+    cancelId: buttons.length - 1,
     title: t("arcImport.title"),
     message: t("arcImport.title"),
-    detail: t("arcImport.detail", { spaces: arc.spaces.length, tabs, extensions: extensions.length }),
+    detail,
   });
-  if (response !== 0) return { status: "cancelled" };
-  // Web Store installs, one at a time; failures (removed from the store…) are skipped.
+  if (response === buttons.length - 1) return { status: "cancelled" };
+  const chosen = response === 0 ? extensions : [];
+  // Web Store installs, one at a time; failures (removed from the store, more permissions than
+  // listed) are skipped.
   void (async () => {
-    for (const id of extensions) await extensionController?.install(id).catch(() => undefined);
+    for (const ext of chosen) await extensionController?.install(ext.id, ext.manifest).catch(() => undefined);
   })();
-  return { status: "imported", data: { spaces: arc.spaces, favorites: arc.favorites }, extensions: extensions.length };
+  return { status: "imported", data: { spaces: arc.spaces, favorites: arc.favorites }, extensions: chosen.length };
 }
 
 // Icon of a tab that was never opened (imported, restored, synced), found without loading it.
 ipcMain.handle("favicon:resolve", (event, url) => (isTrustedSender(event) ? resolveFavicon(session.fromPartition(PARTITION), url) : null));
+// Icon a page declared, as a data URL: the UI shows no image from the web itself (strict CSP), so
+// icons load in the tabs' session, behind the shield.
+ipcMain.handle("favicon:image", (event, url) => (isTrustedSender(event) ? faviconImage(session.fromPartition(PARTITION), url) : null));
 
 ipcMain.handle("arc:import", (event) => (isTrustedSender(event) && !PRIVATE ? importFromArc() : null));
 
@@ -812,6 +909,9 @@ ipcMain.handle("site:info", (event, webContentsId, url) => {
   };
 });
 
+// "Continue anyway" on the warning page: the site loads until Yzo quits.
+ipcMain.handle("safeBrowsing:allow", (event, url) => (isTrustedSender(event) && typeof url === "string" ? (safeBrowsing?.allow(url) ?? false) : false));
+
 ipcMain.handle("site:setShield", (event, url, enabled) =>
   isTrustedSender(event) && typeof url === "string" && typeof enabled === "boolean" ? (shield?.setEnabled(url, enabled) ?? false) : false,
 );
@@ -846,6 +946,32 @@ ipcMain.on("app:openPrivate", (event) => {
   }
 });
 
+/**
+ * Answers the permission checks pages make without asking (navigator.permissions.query, clipboard and
+ * media checks) the same way as the requests: Electron grants every check when no handler is set.
+ * Extension pages keep the default answer, their APIs check their own manifest permissions.
+ * Device APIs (WebHID, WebUSB, Web Serial, Web Bluetooth) are refused outright: Yzo has no picker
+ * to let the user choose a device, so no page gets one.
+ * @param {Electron.Session} target Session of the tabs.
+ */
+function lockDownDevices(target) {
+  target.setPermissionCheckHandler((_contents, permission, requestingOrigin) => {
+    if (requestingOrigin.startsWith("chrome-extension://")) return true;
+    return ALLOWED_PERMISSIONS.has(permission);
+  });
+  target.setDevicePermissionHandler(() => false);
+  const cancel = (event, _details, callback) => {
+    event.preventDefault();
+    callback("");
+  };
+  target.on("select-hid-device", cancel);
+  target.on("select-serial-port", cancel);
+  target.on("select-usb-device", (event, _details, callback) => {
+    event.preventDefault();
+    callback();
+  });
+}
+
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   await prepareWidevine();
@@ -854,6 +980,7 @@ app.whenReady().then(async () => {
   tabsSession.setPermissionRequestHandler((_wc, permission, callback) => {
     callback(ALLOWED_PERMISSIONS.has(permission));
   });
+  lockDownDevices(tabsSession);
   siteInfo = createSiteInfo(tabsSession);
   downloads = setupDownloads({
     session: tabsSession,
@@ -862,7 +989,10 @@ app.whenReady().then(async () => {
     getUi: currentUi,
     broadcast: sendToAllUis,
     getWindow: () => currentContext()?.win ?? null,
+    checkUrl: threatOf,
   });
+  // Malware and phishing lists: a private instance reads the normal profile's copy.
+  safeBrowsing = setupSafeBrowsing({ dataPath: PRIVATE ? mainProfilePath() : app.getPath("userData"), readOnly: PRIVATE });
   // A private instance uses the normal profile's engine and site choices, but writes neither.
   shield = setupShield({ session: tabsSession, dataPath: PRIVATE ? mainProfilePath() : app.getPath("userData"), readOnly: PRIVATE });
   if (PRIVATE) {

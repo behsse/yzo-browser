@@ -1,0 +1,133 @@
+import { generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { blockedPageUrl, parseInternalUrl } from "./internalPages";
+
+// Pure parts of the main process's protections (plain Node modules, no Electron needed).
+const require = createRequire(import.meta.url);
+const { isPrivateHost } = require("../../electron/favicon.cjs");
+const { compileList, lookUp } = require("../../electron/safe-browsing.cjs");
+const { isDangerousFile, cleanUrl } = require("../../electron/downloads.cjs");
+const { addedPermissions } = require("../../electron/extension-permissions.cjs");
+const { sha512File, signUpdateFile, isSignatureValid } = require("../../electron/update-signature.cjs");
+
+describe("private hosts (favicon fetches)", () => {
+  it("recognizes local and private addresses", () => {
+    for (const host of ["localhost", "router", "printer.local", "127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "[::1]", "fd00::1", "fe80::1", "::ffff:127.0.0.1", "0.0.0.0"]) {
+      expect(isPrivateHost(host), host).toBe(true);
+    }
+  });
+
+  it("lets public hosts through", () => {
+    for (const host of ["example.com", "8.8.8.8", "172.32.0.1", "2001:4860:4860::8888"]) {
+      expect(isPrivateHost(host), host).toBe(false);
+    }
+  });
+});
+
+describe("malware and phishing lists", () => {
+  const lists = { updatedAt: 0, domains: Object.create(null), prefixes: Object.create(null) };
+  compileList(["! comment", "evil.example", "||files.example.org/payload.exe^$all", "||docs.example.net/forms/abc^$all", "bad rule$third-party"].join("\n"), "malware", lists);
+  compileList("phish.example.com\n", "phishing", lists);
+
+  it("blocks listed hosts and their subdomains", () => {
+    expect(lookUp(lists, "https://evil.example/")).toBe("malware");
+    expect(lookUp(lists, "http://a.b.evil.example/page")).toBe("malware");
+    expect(lookUp(lists, "https://phish.example.com/login")).toBe("phishing");
+  });
+
+  it("blocks listed addresses but not the rest of their site", () => {
+    expect(lookUp(lists, "https://files.example.org/payload.exe")).toBe("malware");
+    expect(lookUp(lists, "https://files.example.org/payload.exe?x=1")).toBe("malware");
+    expect(lookUp(lists, "https://files.example.org/payload.exe2")).toBeNull();
+    expect(lookUp(lists, "https://files.example.org/")).toBeNull();
+    expect(lookUp(lists, "https://docs.example.net/forms/abc/view")).toBe("malware");
+  });
+
+  it("ignores other sites, other schemes and unsupported rules", () => {
+    expect(lookUp(lists, "https://notevil.example.com/")).toBeNull();
+    expect(lookUp(lists, "https://example.com/")).toBeNull();
+    expect(lookUp(lists, "file:///C:/evil.example")).toBeNull();
+    expect(lookUp(lists, "not a url")).toBeNull();
+    expect(lookUp(null, "https://evil.example/")).toBeNull();
+    expect(Object.keys(lists.domains)).not.toContain("bad rule");
+  });
+});
+
+describe("blocked page address", () => {
+  it("round-trips the listed address and the page to go back to", () => {
+    const url = blockedPageUrl("https://evil.example/a?b=c&d", "phishing", "https://news.example/");
+    expect(parseInternalUrl(url)).toEqual({ kind: "blocked", url: "https://evil.example/a?b=c&d", threat: "phishing", from: "https://news.example/" });
+  });
+
+  it("refuses non-web targets and back pages", () => {
+    expect(parseInternalUrl("yzo://blocked?url=javascript%3Aalert(1)&threat=malware").kind).toBe("notFound");
+    expect(parseInternalUrl(blockedPageUrl("https://evil.example/", "other", "javascript:alert(1)"))).toEqual({
+      kind: "blocked",
+      url: "https://evil.example/",
+      threat: "malware",
+      from: "",
+    });
+  });
+});
+
+describe("downloads", () => {
+  it("flags files that run code", () => {
+    for (const name of ["setup.exe", "a.MSI", "run.bat", "x.ps1", "doc.lnk", "b.js", "c.hta", "d.scr", "e.docm", "f.dmg", "g.AppImage", "h.iso"]) {
+      expect(isDangerousFile(name), name).toBe(true);
+    }
+    for (const name of ["photo.jpg", "notes.txt", "report.pdf", "archive.zip", "song.mp3", "README"]) {
+      expect(isDangerousFile(name), name).toBe(false);
+    }
+  });
+
+  it("records the origin without credentials", () => {
+    expect(cleanUrl("https://user:secret@example.com/file.zip")).toBe("https://example.com/file.zip");
+    expect(cleanUrl("data:text/plain,hi")).toBe("");
+    expect(cleanUrl("nonsense")).toBe("");
+  });
+});
+
+describe("extension permissions", () => {
+  const shown = { permissions: ["storage", "tabs"], host_permissions: ["https://example.com/*"] };
+
+  it("finds nothing new when the package matches what was shown", () => {
+    expect(addedPermissions({ ...shown, permissions: ["storage", "tabs", "alarms"] }, shown)).toEqual([]);
+  });
+
+  it("lists new sites, every site and new sensitive APIs", () => {
+    expect(addedPermissions({ ...shown, host_permissions: ["https://example.com/*", "https://bank.example/*"] }, shown)).toHaveLength(1);
+    expect(addedPermissions({ ...shown, content_scripts: [{ matches: ["<all_urls>"] }] }, shown)).toHaveLength(1);
+    expect(addedPermissions({ ...shown, permissions: ["storage", "tabs", "history", "nativeMessaging"] }, shown)).toHaveLength(2);
+  });
+});
+
+describe("update signatures", () => {
+  it("accepts the signed file only, under its own name", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "yzo-sig-"));
+    try {
+      const file = path.join(dir, "Yzo-Setup-1.2.3-x64.exe");
+      writeFileSync(file, "installer bytes");
+      const { publicKey, privateKey } = generateKeyPairSync("ed25519", {
+        publicKeyEncoding: { type: "spki", format: "pem" },
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+      });
+      const other = generateKeyPairSync("ed25519", { publicKeyEncoding: { type: "spki", format: "pem" } }).publicKey;
+      const signature = await signUpdateFile(file, "Yzo-Setup-1.2.3-x64.exe", privateKey);
+      const sha512 = await sha512File(file);
+      expect(isSignatureValid("Yzo-Setup-1.2.3-x64.exe", sha512, signature, [publicKey])).toBe(true);
+      expect(isSignatureValid("Yzo-Setup-1.2.3-x64.exe", sha512, signature, [other, publicKey])).toBe(true);
+      expect(isSignatureValid("Yzo-Setup-1.2.4-x64.exe", sha512, signature, [publicKey])).toBe(false);
+      writeFileSync(file, "tampered bytes");
+      expect(isSignatureValid("Yzo-Setup-1.2.3-x64.exe", await sha512File(file), signature, [publicKey])).toBe(false);
+      expect(isSignatureValid("Yzo-Setup-1.2.3-x64.exe", sha512, signature, [other])).toBe(false);
+      expect(isSignatureValid("Yzo-Setup-1.2.3-x64.exe", sha512, "not base64!", [publicKey])).toBe(false);
+      expect(isSignatureValid("Yzo-Setup-1.2.3-x64.exe", sha512, signature, [])).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

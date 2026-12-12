@@ -89,7 +89,7 @@ describe("i18n", () => {
   });
 
   it("labels every permission the extension install prompt describes", () => {
-    const source = readFileSync(join(ROOT, "electron/extensions.cjs"), "utf8");
+    const source = readFileSync(join(ROOT, "electron/extension-permissions.cjs"), "utf8");
     const block = source.match(/LABELLED_PERMISSIONS = new Set\(\[([^\]]+)\]/)?.[1] ?? "";
     const permissions = [...block.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
     expect(permissions).toContain("<all_urls>");

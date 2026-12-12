@@ -7,77 +7,12 @@ const path = require("node:path");
 const { ElectronChromeExtensions } = require("electron-chrome-extensions");
 const { installChromeWebStore, installExtension, uninstallExtension } = require("electron-chrome-web-store");
 const { t } = require("./i18n.cjs");
+const { describePermissions, addedPermissions } = require("./extension-permissions.cjs");
 const { tabIdOf, waitForTab, windowOf } = require("./views.cjs");
 const { discoverInstalled, localize, readIcon, folderSize, readSettings, writeSettings, loadInstalled } = require("./extension-store.cjs");
 
 const WEB_STORE_ORIGIN = "https://chromewebstore.google.com";
 const WEB_STORE_DETAIL_URL = `${WEB_STORE_ORIGIN}/detail/`;
-
-/**
- * Permissions that come with a warning, like Chrome's (install prompt and extension details). The
- * others (storage, alarms, contextMenus…) give no access to the user's data and are not listed.
- */
-const LABELLED_PERMISSIONS = new Set([
-  "<all_urls>",
-  "tabs",
-  "history",
-  "bookmarks",
-  "downloads",
-  "clipboardRead",
-  "clipboardWrite",
-  "notifications",
-  "declarativeNetRequest",
-  "privacy",
-  "geolocation",
-  "management",
-  "nativeMessaging",
-  "topSites",
-  "desktopCapture",
-  "debugger",
-  "contentSettings",
-]);
-
-/** Permissions that share another one's warning, as in Chrome. */
-const PERMISSION_ALIASES = { proxy: "<all_urls>", webNavigation: "tabs", tabCapture: "desktopCapture", pageCapture: "desktopCapture" };
-
-/** Host patterns that mean every site. */
-const ALL_SITES_PATTERN = /^(<all_urls>|\*:\/\/\*\/\*|https?:\/\/\*\/\*)$/;
-
-/**
- * Site a host pattern covers, as shown to the user ("*://*.example.com/*" gives "example.com").
- * @param {string} pattern Match pattern.
- * @returns {string} Host.
- */
-function patternHost(pattern) {
-  const host = /^[^:]+:\/\/([^/]+)/.exec(pattern)?.[1] ?? pattern;
-  return host.replace(/^\*\./, "");
-}
-
-/**
- * Lists the warnings of an extension's permissions in plain words, like Chrome: access to sites
- * (permissions, host permissions and content scripts) first, then the sensitive APIs.
- * @param {chrome.runtime.Manifest} manifest Extension manifest.
- * @returns {string[]} One line per warning.
- */
-function describePermissions(manifest) {
-  const hosts = [
-    ...(manifest.permissions ?? []),
-    ...(/** @type {string[]} */ (manifest.host_permissions ?? [])),
-    ...(manifest.content_scripts ?? []).flatMap((script) => script.matches ?? []),
-  ].filter((p) => typeof p === "string" && (p.includes("://") || p === "<all_urls>"));
-  const apis = (manifest.permissions ?? []).filter((p) => typeof p === "string" && !p.includes("://"));
-  const lines = new Set();
-  const allSites = hosts.some((p) => ALL_SITES_PATTERN.test(p)) || apis.includes("proxy");
-  if (allSites) lines.add(t("permission.<all_urls>"));
-  else for (const host of new Set(hosts.map(patternHost))) lines.add(t("permission.host", { host }));
-  for (const permission of apis) {
-    const label = PERMISSION_ALIASES[permission] ?? permission;
-    // Access to every site already covers the browsing history.
-    if (label === "<all_urls>" || (allSites && label === "tabs")) continue;
-    if (LABELLED_PERMISSIONS.has(label)) lines.add(t("permission." + label));
-  }
-  return [...lines];
-}
 
 /**
  * Enables Chrome extensions for the tabs' session.
@@ -194,6 +129,62 @@ async function setupExtensions({ session, getWindow, getUi, getUiOf, profile, pr
   // the session of the page that shows them: the UI's default session.
   ElectronChromeExtensions.handleCRXProtocol(electronSession.defaultSession);
 
+  /**
+   * Shows a message box in the window used last.
+   * @param {Electron.MessageBoxOptions} options Message box.
+   * @returns {Promise<Electron.MessageBoxReturnValue>} Answer.
+   */
+  const ask = (options) => {
+    const win = getWindow();
+    return win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options);
+  };
+
+  /**
+   * Name to show for an extension being installed or updated.
+   * @param {string} id Extension id.
+   * @param {chrome.runtime.Manifest} manifest Its manifest.
+   * @returns {string} Loaded name, manifest name, or id.
+   */
+  const displayName = (id, manifest) => {
+    const loaded = session.extensions.getExtension(id)?.name;
+    if (loaded) return loaded;
+    return typeof manifest?.name === "string" && !manifest.name.startsWith("__MSG_") ? manifest.name : id;
+  };
+
+  /** Updates declined in this session (id@version): not asked again until Yzo restarts. */
+  const declinedUpdates = new Set();
+
+  /**
+   * Checks the manifest of a downloaded package against what the user agreed to.
+   * @param {{ id: string, reason: "install" | "update", shown?: chrome.runtime.Manifest, previous?: chrome.runtime.Manifest, manifest: chrome.runtime.Manifest }} check
+   *   Install (with the manifest the prompt showed) or update (with the installed version's).
+   * @returns {Promise<boolean>} Whether the package may be installed.
+   */
+  const verifyDownloadedManifest = async ({ id, reason, shown, previous, manifest }) => {
+    const granted = reason === "update" ? previous : shown;
+    if (!granted) return false;
+    const added = addedPermissions(manifest, granted);
+    if (!added.length) return true;
+    const name = displayName(id, manifest);
+    if (reason === "install") {
+      await ask({ type: "warning", title: t("extensionInstall.refusedTitle"), message: t("extensionInstall.refused", { name }), detail: "• " + added.join("\n• ") });
+      return false;
+    }
+    const key = `${id}@${manifest.version}`;
+    if (declinedUpdates.has(key)) return false;
+    const { response } = await ask({
+      type: "question",
+      buttons: [t("extensionUpdate.allow"), t("extensionUpdate.keep")],
+      defaultId: 1,
+      cancelId: 1,
+      title: t("extensionUpdate.title"),
+      message: t("extensionUpdate.message", { name }),
+      detail: t("extensionUpdate.detail") + "\n• " + added.join("\n• "),
+    });
+    if (response !== 0) declinedUpdates.add(key);
+    return response === 0;
+  };
+
   const settings = await readSettings(profile);
   const saveSettings = () => writeSettings(profile, settings).catch((error) => console.error("Extension choices not saved:", error));
 
@@ -219,6 +210,9 @@ async function setupExtensions({ session, getWindow, getUi, getUiOf, profile, pr
       const { response } = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
       return { action: response === 0 ? "allow" : "deny" };
     },
+    // The package really downloaded is checked before it can run (patched library): an install must
+    // not ask for more than the prompt showed, an update asks again for what it adds.
+    verifyManifest: (check) => verifyDownloadedManifest(check),
   });
 
   for (const [id, install] of await discoverInstalled(profile)) {
@@ -327,13 +321,15 @@ async function setupExtensions({ session, getWindow, getUi, getUiOf, profile, pr
       return true;
     },
     /**
-     * Installs an extension from the Chrome Web Store without the permission dialog (used by the
-     * Arc import, which the user confirmed as a whole).
+     * Installs an extension from the Chrome Web Store without its own prompt (used by the Arc import,
+     * whose confirmation listed each extension and its permissions). The downloaded package must not
+     * ask for more than the manifest the user saw.
      * @param {string} id Extension id.
+     * @param {chrome.runtime.Manifest} shown Manifest shown in the confirmation.
      * @returns {Promise<void>}
      */
-    async install(id) {
-      await installExtension(id, { session });
+    async install(id, shown) {
+      await installExtension(id, { session, verifyManifest: (manifest) => verifyDownloadedManifest({ id, reason: "install", shown, manifest }) });
     },
     async uninstall(id) {
       if (privateMode) return false;
@@ -358,4 +354,4 @@ async function setupExtensions({ session, getWindow, getUi, getUiOf, profile, pr
   };
 }
 
-module.exports = { setupExtensions };
+module.exports = { setupExtensions, describePermissions };

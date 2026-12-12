@@ -2,9 +2,17 @@
 // hours, and reports each step to the UI (indicator next to the Yzo logo, settings). With automatic
 // updates on (the default), a new version downloads by itself; off, the UI shows that one is available
 // and the user starts the download. A downloaded update installs on restart from the UI, or on quit.
-const { app } = require("electron");
+// Every update is checked against Yzo's signing key before it can install (update-signature.cjs).
+const { app, net } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
+const { isSignatureValid, sha512File } = require("./update-signature.cjs");
+const PUBLIC_KEYS = require("./update-public-key.cjs");
+const { build } = require("../package.json");
+
+/** Where the release files are downloaded from. */
+const RELEASES_URL = `https://github.com/${build.publish[0].owner}/${build.publish[0].repo}/releases/download`;
+const SIGNATURE_TIMEOUT_MS = 30_000;
 
 /** Time between two automatic checks. */
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
@@ -29,6 +37,43 @@ function readAutoDownload(file) {
     return JSON.parse(fs.readFileSync(file, "utf8")).autoDownload !== false;
   } catch {
     return true;
+  }
+}
+
+/**
+ * Checks that a downloaded update was signed with Yzo's key: finds which release file it is (by its
+ * SHA-512 in latest.yml), downloads that file's ".sig" and verifies it.
+ * @param {import("electron-updater").UpdateDownloadedEvent} info Downloaded update.
+ * @returns {Promise<boolean>} True when the signature is valid.
+ */
+async function isUpdateSigned(info) {
+  if (PUBLIC_KEYS.length === 0 || !info.downloadedFile) return false;
+  const sha512 = await sha512File(info.downloadedFile);
+  const entry = info.files?.find((file) => file.sha512 === sha512);
+  if (!entry) return false;
+  const fileName = path.posix.basename(new URL(entry.url, "https://x/").pathname);
+  // The name carries the version: an older signed installer cannot pass for this one.
+  if (!decodeURIComponent(fileName).includes(info.version)) return false;
+  const response = await net.fetch(`${RELEASES_URL}/v${encodeURIComponent(info.version)}/${fileName}.sig`, {
+    signal: AbortSignal.timeout(SIGNATURE_TIMEOUT_MS),
+  });
+  if (!response.ok) return false;
+  const signature = (await response.text()).slice(0, 200);
+  return isSignatureValid(decodeURIComponent(fileName), sha512, signature, PUBLIC_KEYS);
+}
+
+/**
+ * Lets a checked update install when Yzo quits. electron-updater only sets this up when the download
+ * ends, which is before the signature check: it is done here instead.
+ * @param {import("electron-updater").AppUpdater} updater Updater.
+ */
+function enableInstallOnQuit(updater) {
+  updater.autoInstallOnAppQuit = true;
+  if (process.platform === "darwin") {
+    // Hands the update to Squirrel.Mac, which installs it on quit.
+    require("electron").autoUpdater.checkForUpdates();
+  } else {
+    /** @type {any} */ (updater).addQuitHandler?.();
   }
 }
 
@@ -63,6 +108,9 @@ function createUpdater({ onChange, profile, readOnly = false }) {
     onChange(state);
   };
 
+  /** Whether the downloaded update's signature was checked and is valid. */
+  let verified = false;
+
   /** Whether a found update is on its way or waiting: checks then leave it alone. */
   const pending = () => state.status === "available" || state.status === "downloading" || state.status === "ready";
 
@@ -75,7 +123,8 @@ function createUpdater({ onChange, profile, readOnly = false }) {
     if (updater) return updater;
     updater = require("electron-updater").autoUpdater;
     updater.autoDownload = state.autoDownload;
-    updater.autoInstallOnAppQuit = true;
+    // Installing on quit is only turned on once the update's signature is checked.
+    updater.autoInstallOnAppQuit = false;
     updater.on("checking-for-update", () => {
       if (!pending()) set({ status: "checking" });
     });
@@ -86,7 +135,22 @@ function createUpdater({ onChange, profile, readOnly = false }) {
       const percent = Math.floor(progress.percent);
       if (percent !== state.percent || state.status !== "downloading") set({ status: "downloading", percent });
     });
-    updater.on("update-downloaded", (info) => set({ status: "ready", version: info.version, percent: 100 }));
+    updater.on("update-downloaded", (info) => {
+      verified = false;
+      set({ status: "downloading", version: info.version, percent: 100 });
+      isUpdateSigned(info)
+        .catch(() => false)
+        .then((valid) => {
+          if (!valid) {
+            console.error(`Update ${info.version} refused: its signature is missing or invalid.`);
+            set({ status: "error", percent: 0 });
+            return;
+          }
+          verified = true;
+          enableInstallOnQuit(updater);
+          set({ status: "ready", version: info.version, percent: 100 });
+        });
+    });
     updater.on("error", (error) => {
       console.error("Update failed:", error?.message ?? error);
       // A failed later check does not hide an update that is ready to install.
@@ -136,7 +200,7 @@ function createUpdater({ onChange, profile, readOnly = false }) {
      * @returns {boolean} False when no update is ready.
      */
     install() {
-      if (state.status !== "ready" || !updater) return false;
+      if (state.status !== "ready" || !updater || !verified) return false;
       // Let the IPC reply go out before the app quits.
       setImmediate(() => updater?.quitAndInstall(false, true));
       return true;

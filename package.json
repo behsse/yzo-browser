@@ -8,7 +8,7 @@
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
-    "dev": "pnpm preload && concurrently -k -n vite,electron \"vite --host 127.0.0.1 --port 5173 --strictPort\" \"wait-on tcp:127.0.0.1:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .\"",
+    "dev": "pnpm preload && node scripts/dev.mjs",
     "build": "pnpm preload && vite build",
     "start": "pnpm preload && electron .",
     "preload": "node scripts/build-preload.mjs",
@@ -27,35 +27,38 @@
       "esbuild"
     ],
     "overrides": {
-      "adm-zip": "0.6.1"
+      "adm-zip": "0.6.1",
+      "tar": "^8.1.8",
+      "minimatch@9 || 10": "^11.0.12",
+      "@electron/asar>glob": "^15.0.3",
+      "cross-spawn": "^7.1.2",
+      "electron-builder-squirrel-windows>electron-winstaller": "-"
     },
     "patchedDependencies": {
       "electron-chrome-web-store@0.13.0": "patches/electron-chrome-web-store@0.13.0.patch",
-      "electron-chrome-extensions@4.9.0": "patches/electron-chrome-extensions@4.9.0.patch"
+      "electron-chrome-extensions@4.9.0": "patches/electron-chrome-extensions@4.9.0.patch",
+      "@electron/asar@3.4.1": "patches/@electron__asar@3.4.1.patch"
     }
   },
   "dependencies": {
-    "@ghostery/adblocker-electron": "2.20.1",
+    "@ghostery/adblocker-electron": "2.20.3",
     "electron-chrome-extensions": "4.9.0",
     "electron-chrome-web-store": "0.13.0",
-    "electron-updater": "6.8.10",
+    "electron-updater": "6.8.11",
     "koffi": "3.3.3"
   },
   "devDependencies": {
     "@electron/fuses": "1.8.0",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
-    "@vitejs/plugin-react": "6.1.1",
-    "concurrently": "10.0.5",
-    "cross-env": "10.1.0",
+    "@vitejs/plugin-react": "6.3.1",
     "electron": "github:castlabs/electron-releases#v43.8.13+wvcus",
-    "electron-builder": "26.17.0",
+    "electron-builder": "26.18.0",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "typescript": "7.0.2",
-    "vite": "8.3.2",
-    "vitest": "5.0.3",
-    "wait-on": "9.5.1"
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
   },
   "author": {
     "name": "Behsse",
@@ -88,6 +91,7 @@
     },
     "afterPack": "scripts/after-pack.cjs",
     "afterSign": "scripts/after-sign.cjs",
+    "afterAllArtifactBuild": "scripts/sign-updates.cjs",
     "publish": [
       {
         "provider": "github",
