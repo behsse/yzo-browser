@@ -4,6 +4,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [S
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-12
+
+### Fixed
+
+- Yzo 0.13.0 closed at startup with "A JavaScript error occurred in the main process". If 0.13.0 does not open, download and install 0.13.1 from the release page: your tabs, settings and extensions are kept.
+
+### Security
+
+- An installed Yzo no longer takes its interface or sync server from environment variables meant for development (`VITE_DEV_SERVER_URL`, `YZO_SYNC_URL`): another program could have used them to load a fake interface with access to your account and tabs.
+
 ## [0.13.0] - 2026-12-12
 
 ### Added
