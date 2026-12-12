@@ -4,6 +4,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [S
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-12
+
+### Security
+
+- Cookies are now encrypted on disk with the system keychain, like Chrome's (DPAPI on Windows, Keychain on macOS, Secret Service on Linux). Until now, another program on the computer could copy the `Cookies` file and reuse your sessions (Google, Twitch…). Cookies saved by earlier versions are still read; new ones are encrypted.
+- Installed Yzo can no longer be started as a Node.js runtime, with `NODE_OPTIONS` or with `--inspect`, only loads its own `app.asar`, and does not start if that file was modified.
+- Installed Yzo refuses to start with remote debugging (which reads every cookie in clear text) or with switches that turn off the sandbox, web security or certificate checks.
+- A site on a look-alike host (`chromewebstore.google.com.example.net`) could use the Chrome Web Store bridge: uninstall your extensions silently, or show the install prompt with a false name and permissions. Only `https://chromewebstore.google.com` itself is accepted now.
+- Messages from extensions are checked against the extension that really sent them: a compromised page could otherwise borrow another extension's permissions (cookies, tabs) or receive its events.
+- castLabs Electron 43.7.7 → 43.8.13 (Chromium security fixes, distrust of the compromised eMudhra intermediate certificates).
+- `adm-zip`, which unpacks extensions, is forced to 0.6.1 (fixes for decompression bombs and symlink extraction).
+- Profiles left by private windows that crashed (with their cookies, when extensions ran there) are deleted at the next start of Yzo, not only at the next private window.
+
 ## [0.11.0] - 2026-11-02
 
 ### Added
