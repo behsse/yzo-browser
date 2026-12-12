@@ -8,10 +8,12 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { isSignatureValid, sha512File } = require("./update-signature.cjs");
 const PUBLIC_KEYS = require("./update-public-key.cjs");
-const { build } = require("../package.json");
 
-/** Where the release files are downloaded from. */
-const RELEASES_URL = `https://github.com/${build.publish[0].owner}/${build.publish[0].repo}/releases/download`;
+/**
+ * Where the release files are downloaded from (the "publish" entry of package.json's build settings,
+ * which electron-builder leaves out of the packaged package.json: it cannot be read from there).
+ */
+const RELEASES_URL = "https://github.com/behsse/yzo-browser/releases/download";
 const SIGNATURE_TIMEOUT_MS = 30_000;
 
 /** Time between two automatic checks. */

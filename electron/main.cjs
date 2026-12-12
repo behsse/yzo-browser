@@ -71,7 +71,9 @@ const PRIVATE_EXTENSIONS = PRIVATE && hasPrivateExtensions(mainProfilePath());
 const PARTITION = PRIVATE ? (PRIVATE_EXTENSIONS ? "persist:yzo-private" : "yzo-private") : "persist:yzo";
 const STATE_FILE = () => path.join(app.getPath("userData"), "yzo-state.json");
 const MAX_STATE_BYTES = 10 * 1024 * 1024;
-const DEV_URL = process.env.VITE_DEV_SERVER_URL;
+// Development only: an installed Yzo never takes its UI from elsewhere (an environment variable set by
+// another program would otherwise hand the privileged UI to any web server).
+const DEV_URL = app.isPackaged ? undefined : process.env.VITE_DEV_SERVER_URL;
 // "mediaKeySystem" lets sites use the Widevine CDM (Netflix, Spotify, Disney+…).
 const ALLOWED_PERMISSIONS = new Set(["fullscreen", "clipboard-sanitized-write", "pointerLock", "mediaKeySystem"]);
 /** Longest wait for the Widevine CDM at startup, so an offline first launch still opens the window. */
@@ -161,10 +163,11 @@ function showThreat(contents, url, threat) {
 const PRODUCTION_SYNC_URL = "https://yzo-browser-backend.vercel.app";
 
 /**
- * Sync server used until the user picks another one in the Account panel: YZO_SYNC_URL if set,
- * the official server in packaged builds, the local yzo-cloud dev server otherwise.
+ * Sync server used until the user picks another one in the Account panel: the official server in
+ * packaged builds (YZO_SYNC_URL is ignored there), YZO_SYNC_URL or the local yzo-cloud dev server in
+ * development.
  */
-const DEFAULT_SYNC_URL = process.env.YZO_SYNC_URL ?? (app.isPackaged ? PRODUCTION_SYNC_URL : "http://127.0.0.1:3100");
+const DEFAULT_SYNC_URL = app.isPackaged ? PRODUCTION_SYNC_URL : (process.env.YZO_SYNC_URL ?? "http://127.0.0.1:3100");
 
 /**
  * Tells whether a URL may be loaded in a tab.

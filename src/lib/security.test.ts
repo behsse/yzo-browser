@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -129,5 +129,22 @@ describe("update signatures", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("packaged build", () => {
+  const electronDir = path.join(__dirname, "../../electron");
+  const sources = readdirSync(electronDir)
+    .filter((name) => name.endsWith(".cjs"))
+    .map((name) => [name, readFileSync(path.join(electronDir, name), "utf8")] as const);
+
+  it("never reads package.json's build settings (electron-builder leaves them out of the app)", () => {
+    for (const [name, source] of sources) expect(source, name).not.toMatch(/package\.json["')]*\)?\s*\.?\s*build|\{\s*build\s*\}\s*=\s*require\(["'][^"']*package\.json/);
+  });
+
+  it("ignores development environment variables once installed", () => {
+    const main = sources.find(([name]) => name === "main.cjs")?.[1] ?? "";
+    expect(main).toMatch(/DEV_URL = app\.isPackaged \? undefined : process\.env\.VITE_DEV_SERVER_URL/);
+    expect(main).toMatch(/DEFAULT_SYNC_URL = app\.isPackaged \? PRODUCTION_SYNC_URL/);
   });
 });
