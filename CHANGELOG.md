@@ -4,6 +4,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [S
 
 ## [Unreleased]
 
+### Security
+
+- Malware and phishing lists now also cover what a page loads: a script, image or other request to a listed address is cancelled, on every site.
+- The interface's Content-Security-Policy forbids `<base>`, plugins and form submissions, and the production build no longer allows the dev server's address.
+- The update signing key now lives in a protected `release` environment: it is only given to release tags, after the owner approves the run.
+- More file types ask before opening from the downloads: App Installer and troubleshooter packages, cabinets, Explorer commands, certificates, and pages or SVG images that would open from the disk.
+
 ## [0.14.0] - 2026-12-12
 
 ### Added

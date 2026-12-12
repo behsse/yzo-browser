@@ -76,7 +76,7 @@ describe("blocked page address", () => {
 
 describe("downloads", () => {
   it("flags files that run code", () => {
-    for (const name of ["setup.exe", "a.MSI", "run.bat", "x.ps1", "doc.lnk", "b.js", "c.hta", "d.scr", "e.docm", "f.dmg", "g.AppImage", "h.iso"]) {
+    for (const name of ["setup.exe", "a.MSI", "run.bat", "x.ps1", "doc.lnk", "b.js", "c.hta", "d.scr", "e.docm", "f.dmg", "g.AppImage", "h.iso", "i.appinstaller", "j.diagcab", "k.cab", "l.scf", "m.svg", "n.html", "o.mht"]) {
       expect(isDangerousFile(name), name).toBe(true);
     }
     for (const name of ["photo.jpg", "notes.txt", "report.pdf", "archive.zip", "song.mp3", "README"]) {
@@ -158,5 +158,31 @@ describe("notices", () => {
     expect(html).toContain("&#60;img");
     expect([...html.matchAll(/href="([^"]+)"/g)].map((m) => m[1])).toEqual(["https://yzo-notice.invalid/action"]);
     expect(html).not.toMatch(/<script/i);
+  });
+});
+
+describe("UI content security policy", () => {
+  const fs = require("node:fs");
+  const html: string = fs.readFileSync(require("node:path").join(__dirname, "../../index.html"), "utf8");
+  const csp = /Content-Security-Policy"\s+content="([^"]+)"/.exec(html)?.[1] ?? "";
+
+  it("forbids plugins, <base> and form submissions", () => {
+    for (const directive of ["object-src 'none'", "base-uri 'none'", "form-action 'none'", "script-src 'self'"]) expect(csp).toContain(directive);
+  });
+
+  it("drops the dev server's origins from the production build", () => {
+    const config: string = fs.readFileSync(require("node:path").join(__dirname, "../../vite.config.ts"), "utf8");
+    const origins = /DEV_ORIGINS = "([^"]+)"/.exec(config)?.[1];
+    expect(origins && csp.includes(origins)).toBe(true);
+    expect(config).toMatch(/apply: "build"/);
+  });
+});
+
+describe("malware lists on every request", () => {
+  it("cancels scripts and images to listed addresses, even where the shield is off", () => {
+    const shield: string = require("node:fs").readFileSync(require("node:path").join(__dirname, "../../electron/shield.cjs"), "utf8");
+    const listener = shield.slice(shield.indexOf("onBeforeRequest("));
+    expect(listener.indexOf("isThreat(details.url)")).toBeGreaterThan(-1);
+    expect(listener.indexOf("isThreat(details.url)")).toBeLessThan(listener.indexOf("activeFor(details.webContentsId)"));
   });
 });

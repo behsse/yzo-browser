@@ -19,6 +19,8 @@ const ENGINE_FILE = "shield-engine.bin";
 const SETTINGS_FILE = "shield.json";
 /** Upper bound on remembered sites, so a corrupted file cannot grow without limit. */
 const MAX_DISABLED_SITES = 5000;
+/** Requests the navigation checks handle with the warning page (and downloads, checked on their own). */
+const SHOWN_AS_PAGE = new Set(["mainFrame", "subFrame"]);
 
 /**
  * Site key the shield is turned off for: the host without a leading "www.".
@@ -41,9 +43,12 @@ function siteOf(url) {
  * @param {Electron.Session} options.session Tabs' session.
  * @param {string} options.dataPath Folder holding the engine cache and the per-site settings.
  * @param {boolean} options.readOnly True in a private instance: nothing is written, changes stay in memory.
+ * @param {(url: string) => boolean} [options.isThreat] Malware and phishing lists: a script, image or other
+ *   request to a listed address is cancelled on every site, even where the shield is off. Pages and frames
+ *   are left to the navigation checks, which show the warning page instead.
  * @returns {{ status(webContentsId: number, url: string): { enabled: boolean, blocked: number }, setEnabled(url: string, enabled: boolean): boolean }}
  */
-function setupShield({ session, dataPath, readOnly }) {
+function setupShield({ session, dataPath, readOnly, isThreat }) {
   /** @type {ElectronBlocker | null} */
   let blocker = null;
   /** @type {Set<string>} */
@@ -109,6 +114,10 @@ function setupShield({ session, dataPath, readOnly }) {
 
   session.webRequest.onBeforeRequest({ urls: ["<all_urls>"] }, (details, callback) => {
     if (details.resourceType === "mainFrame") blockedCounts.delete(details.webContentsId);
+    if (isThreat && !SHOWN_AS_PAGE.has(details.resourceType) && isThreat(details.url)) {
+      console.warn("[safe-browsing] blocked request to a listed address:", details.resourceType);
+      return callback({ cancel: true });
+    }
     if (!activeFor(details.webContentsId)) return callback({});
     blocker.onBeforeRequest(details, (response) => {
       if (response.cancel || response.redirectURL) {

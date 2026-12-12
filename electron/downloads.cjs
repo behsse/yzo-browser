@@ -28,6 +28,12 @@ const DANGEROUS_EXTENSIONS = new Set([
   "gadget", "msc", "msp", "mst", "xll", "docm", "xlsm", "pptm", "dotm", "xltm", "potm", "ppam", "xlam", "sldm", "library-ms", "settingcontent-ms",
   "app", "command", "pkg", "dmg", "workflow", "action", "terminal", "tool", "osascript", "scpt",
   "sh", "run", "bin", "appimage", "deb", "rpm", "desktop", "py", "pl", "rb",
+  // Windows: App Installer and troubleshooter packages, cabinets, Explorer commands, scripts and WMI.
+  "appinstaller", "diagcab", "diagcfg", "diagpkg", "cab", "msh", "msh1", "msh2", "mshxml", "msh1xml", "msh2xml", "ws", "scf",
+  "mof", "xbap", "website", "search-ms", "searchconnector-ms", "cer", "crt", "der", "ade", "adp", "mde", "accde", "ins", "isp",
+  "jnlp", "vb", "ps1xml", "ps2", "ps2xml", "psc1", "psc2", "pyw", "pyz", "rdp", "xnk", "theme", "themepack",
+  // Opened by the default browser from the disk (file://), where they read local files: pages, SVG with script.
+  "htm", "html", "xhtml", "shtml", "mht", "mhtml", "svg", "xht", "xml", "xsl",
 ]);
 /** A page that starts another download within this delay of its previous one asks first. */
 const BURST_MS = 30_000;

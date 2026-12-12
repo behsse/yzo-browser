@@ -9,7 +9,7 @@
 # Actions are pinned to a commit (a moved tag cannot change what runs), the tests run in a job that
 # cannot write to the repository, and every update file is signed (scripts/sign-updates.cjs).
 #
-# Required repository secret:
+# Required secret, in the "release" environment (v* tags only, each run approved by the owner):
 #   YZO_UPDATE_SIGNING_KEY         Ed25519 key signing the update files (scripts/update-signing-key.mjs)
 #
 # Optional repository secrets:
@@ -45,6 +45,8 @@ jobs:
 
   build:
     needs: verify
+    # Holds the signing key: GitHub waits for the owner's approval and only serves it to v* tags.
+    environment: release
     permissions:
       contents: write
     strategy:

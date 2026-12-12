@@ -1133,7 +1133,7 @@ app.whenReady().then(async () => {
   // Malware and phishing lists: a private instance reads the normal profile's copy.
   safeBrowsing = setupSafeBrowsing({ dataPath: PRIVATE ? mainProfilePath() : app.getPath("userData"), readOnly: PRIVATE });
   // A private instance uses the normal profile's engine and site choices, but writes neither.
-  shield = setupShield({ session: tabsSession, dataPath: PRIVATE ? mainProfilePath() : app.getPath("userData"), readOnly: PRIVATE });
+  shield = setupShield({ session: tabsSession, dataPath: PRIVATE ? mainProfilePath() : app.getPath("userData"), readOnly: PRIVATE, isThreat: (url) => Boolean(threatOf(url)) });
   if (PRIVATE) {
     // No account, sync or updates. Only the extensions the user allowed in private windows run, in the
     // in-memory session.
