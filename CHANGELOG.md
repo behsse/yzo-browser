@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [S
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-12
+
 ### Added
 
 - Pop-up blocker: a site can only open a window or a tab right after you click or press a key, one per click. A blocked popup shows a notice with "Always allow on this site".
