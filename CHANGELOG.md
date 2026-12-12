@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [S
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-12
+
 ### Added
 
 - Protection against malware and phishing sites: addresses are checked on your computer against public lists (URLhaus, OpenPhish, PhishTank) updated twice a day. A dangerous page shows a warning instead of loading, with "Back to safety"; dangerous downloads are cancelled. No address is sent anywhere.
