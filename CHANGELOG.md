@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [S
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-13
+
 ### Changed
 
 - Electron 45 (castLabs 45.5.0+wvcus, with Widevine) instead of 43: Electron only patches its last three major versions, and 43 stops receiving security fixes when 46 ships.
