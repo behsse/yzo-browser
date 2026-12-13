@@ -319,7 +319,9 @@ function createViewManager({ getWindow, getUi, partition, isNavigableUrl, checkU
     const win = getWindow();
     if (!win || win.isDestroyed()) return null;
     const view = new WebContentsView({
-      webPreferences: { partition, contextIsolation: true, nodeIntegration: false, sandbox: true },
+      // Session preloads (pop-up blocker's click reports, shield) also run in iframes; the sandbox keeps
+      // Node.js out of every frame all the same.
+      webPreferences: { partition, contextIsolation: true, nodeIntegration: false, sandbox: true, nodeIntegrationInSubFrames: true },
     });
     view.setBackgroundColor("#ffffff");
     view.setBorderRadius(VIEW_RADIUS);

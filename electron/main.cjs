@@ -19,6 +19,7 @@ const { setupDownloads } = require("./downloads.cjs");
 const { createUpdater } = require("./updater.cjs");
 const { setupSafeBrowsing } = require("./safe-browsing.cjs");
 const { createNotice } = require("./notice.cjs");
+const { isWebAccessible } = require("./web-accessible.cjs");
 const { t } = require("./i18n.cjs");
 
 /**
@@ -185,6 +186,28 @@ function isNavigableUrl(url) {
 }
 
 /**
+ * Tells whether a page may open an address in a new tab or window. Yzo loads new tabs itself, where
+ * Chromium does not check extension pages: a site may only open those its extension declares web
+ * accessible for it (as in Chrome); an extension page may open its own extension's pages.
+ * @param {Electron.WebContents} contents Page asking.
+ * @param {string} url Address to open.
+ * @returns {boolean} False for an extension page the page may not open.
+ */
+function mayOpenFrom(contents, url) {
+  if (!url.startsWith("chrome-extension:")) return true;
+  let target;
+  try {
+    target = new URL(url);
+  } catch {
+    return false;
+  }
+  const pageUrl = contents.getURL();
+  if (pageUrl.startsWith(`chrome-extension://${target.host}/`)) return true;
+  const extension = contents.session.extensions.getExtension(target.host);
+  return Boolean(extension) && isWebAccessible(extension.manifest, target.pathname, pageUrl);
+}
+
+/**
  * Finds the shortcut action bound to a key press (same table and rules as src/lib/shortcuts.ts).
  * @param {Electron.Input} input Keyboard input from before-input-event.
  * @returns {string | null} Action name or null.
@@ -328,7 +351,7 @@ function buildPageMenu(guest, params) {
   const host = uiFor(guest);
   /** @type {Electron.MenuItemConstructorOptions[]} */
   const template = [];
-  if (params.linkURL && isNavigableUrl(params.linkURL)) {
+  if (params.linkURL && isNavigableUrl(params.linkURL) && mayOpenFrom(guest, params.linkURL)) {
     template.push(
       { label: t("page.openInNewTab"), click: () => host?.send("tab:open", { url: params.linkURL, background: true }) },
       { label: t("common.peek"), click: () => host?.send("peek:open", { url: params.linkURL }) },
@@ -369,16 +392,26 @@ function popupWindowOptions(parent) {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // As in tabs (electron/views.cjs): session preloads run in iframes, still without Node.js.
+      nodeIntegrationInSubFrames: true,
     },
   };
 }
 
 /** How long a click or key press lets a page open one window or tab, like Chrome's user activation. */
 const ACTIVATION_MS = 5000;
-/** Input that counts as the user acting on the page. */
-const ACTIVATING_INPUT = new Set(["mouseDown", "mouseUp", "rawKeyDown", "keyDown", "touchStart", "touchEnd", "gestureTap"]);
-/** Time of the last user input per page (webContents id); 0 once used to open a window. */
+/**
+ * Last click, tap or key press per page (webContents id), and the frame that got it (reported by
+ * electron/activation.preload.cjs); removed once used to open a window.
+ * @type {Map<number, { at: number, frame: Electron.WebFrameMain }>}
+ */
 const lastActivation = new Map();
+
+// A frame of a tab, popup or extension popup: the user acted in it.
+ipcMain.on("page:activation", (event) => {
+  if (event.senderFrame) lastActivation.set(event.sender.id, { at: Date.now(), frame: event.senderFrame });
+  event.returnValue = null;
+});
 /** Sites the user let open popups without a click, until Yzo quits. */
 const popupSites = new Set();
 
@@ -396,13 +429,46 @@ function hostOf(url) {
 }
 
 /**
- * Remembers when the user last clicked or typed in a page (pop-up blocker).
+ * Tells whether two addresses have the same origin.
+ * @param {string} a Address.
+ * @param {string} b Address.
+ * @returns {boolean} False when either is empty or invalid, or for opaque origins.
+ */
+function sameOrigin(a, b) {
+  try {
+    const origin = new URL(a).origin;
+    return origin !== "null" && origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Tells whether the frame opening a window is the one the user acted in, or one of its parents, as in
+ * Chrome: a click on the page does not let a frame of another site in it (an ad) open windows, and a
+ * click on a sign-in button in another site's frame lets that frame open its window. The opener is
+ * known by its referrer; a frame that sends none (opaque origin, no-referrer policy) counts as another
+ * site's.
+ * @param {Electron.WebFrameMain} clicked Frame the user acted in.
+ * @param {string} openerUrl Referrer of the request.
+ * @returns {boolean} True when the opener's origin is the clicked frame's or an ancestor's.
+ */
+function openerWasClicked(clicked, openerUrl) {
+  try {
+    for (let frame = clicked; frame; frame = frame.parent) {
+      if (sameOrigin(openerUrl, frame.url)) return true;
+    }
+  } catch {
+    // The frame is gone.
+  }
+  return false;
+}
+
+/**
+ * Forgets a page's last click when it closes (pop-up blocker).
  * @param {Electron.WebContents} contents Tab, Peek or popup contents.
  */
 function trackActivation(contents) {
-  contents.on("input-event", (_event, input) => {
-    if (ACTIVATING_INPUT.has(input.type)) lastActivation.set(contents.id, Date.now());
-  });
   contents.once("destroyed", () => lastActivation.delete(contents.id));
 }
 
@@ -410,13 +476,14 @@ function trackActivation(contents) {
  * Pop-up blocker: a page opens a window or tab only right after a click or key press of the user,
  * once per input (a click cannot open a burst of windows), unless the user allowed its site.
  * @param {Electron.WebContents} contents Page asking to open a window.
+ * @param {string} openerUrl Address of the frame that asks (the request's referrer).
  * @returns {boolean} Whether it may.
  */
-function mayOpenWindow(contents) {
+function mayOpenWindow(contents, openerUrl) {
   if (popupSites.has(hostOf(contents.getURL()))) return true;
-  const at = lastActivation.get(contents.id) ?? 0;
-  if (Date.now() - at > ACTIVATION_MS) return false;
-  lastActivation.set(contents.id, 0);
+  const activation = lastActivation.get(contents.id);
+  if (!activation || Date.now() - activation.at > ACTIVATION_MS || !openerWasClicked(activation.frame, openerUrl)) return false;
+  lastActivation.delete(contents.id);
   return true;
 }
 
@@ -450,9 +517,9 @@ function reportBlockedPopup(contents, url) {
  */
 function routeWindowOpen(contents) {
   trackActivation(contents);
-  contents.setWindowOpenHandler(({ url, disposition }) => {
-    if (!isNavigableUrl(url)) return { action: "deny" };
-    if (!mayOpenWindow(contents)) {
+  contents.setWindowOpenHandler(({ url, disposition, referrer }) => {
+    if (!isNavigableUrl(url) || !mayOpenFrom(contents, url)) return { action: "deny" };
+    if (!mayOpenWindow(contents, referrer.url)) {
       reportBlockedPopup(contents, url);
       return { action: "deny" };
     }
@@ -580,18 +647,27 @@ function showPopupAddress(popup) {
  * @param {BrowserWindow} popup Popup window created for a page.
  */
 function setupPopup(popup) {
+  protectWindowContents(popup.webContents);
   popup.setMenu(null);
-  guardThreats(popup.webContents);
   showPopupAddress(popup);
   // Full screen in a popup gets the same notice as in a tab.
   const notice = createNotice(() => (popup.isDestroyed() ? null : popup));
   popup.webContents.on("enter-html-full-screen", () => notice.show(t("fullscreen.notice", { host: hostOf(popup.webContents.getURL()) || "?" })));
   popup.webContents.on("leave-html-full-screen", () => notice.hide());
   popup.on("resize", () => notice.place());
-  popup.webContents.on("will-navigate", (event, url) => {
+}
+
+/**
+ * Rules of every page outside the tabs (popups, extension popups): malware lists, scheme filter, and
+ * the same window and tab opening as tabs (pop-up blocker included).
+ * @param {Electron.WebContents} contents Window contents.
+ */
+function protectWindowContents(contents) {
+  guardThreats(contents);
+  contents.on("will-navigate", (event, url) => {
     if (!isNavigableUrl(url)) event.preventDefault();
   });
-  routeWindowOpen(popup.webContents);
+  routeWindowOpen(contents);
 }
 
 /**
@@ -1140,6 +1216,8 @@ app.whenReady().then(async () => {
   safeBrowsing = setupSafeBrowsing({ dataPath: PRIVATE ? mainProfilePath() : app.getPath("userData"), readOnly: PRIVATE });
   // A private instance uses the normal profile's engine and site choices, but writes neither.
   shield = setupShield({ session: tabsSession, dataPath: PRIVATE ? mainProfilePath() : app.getPath("userData"), readOnly: PRIVATE, isThreat: (url) => Boolean(threatOf(url)) });
+  // Reports real clicks in every frame to the pop-up blocker.
+  tabsSession.registerPreloadScript({ id: "yzo-activation", type: "frame", filePath: path.join(__dirname, "activation.preload.cjs") });
   if (PRIVATE) {
     // No account, sync or updates. Only the extensions the user allowed in private windows run, in the
     // in-memory session.
@@ -1150,6 +1228,7 @@ app.whenReady().then(async () => {
         getWindow: () => currentContext()?.win ?? null,
         getUi: currentUi,
         getUiOf: (win) => contextOfWindow(win)?.ui.webContents ?? null,
+      protectPopup: protectWindowContents,
         profile: mainProfilePath(),
         privateMode: true,
       });
@@ -1169,6 +1248,7 @@ app.whenReady().then(async () => {
       getWindow: () => currentContext()?.win ?? null,
       getUi: currentUi,
       getUiOf: (win) => contextOfWindow(win)?.ui.webContents ?? null,
+      protectPopup: protectWindowContents,
       profile: app.getPath("userData"),
     });
   } catch (error) {

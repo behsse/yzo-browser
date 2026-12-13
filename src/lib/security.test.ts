@@ -186,3 +186,70 @@ describe("malware lists on every request", () => {
     expect(listener.indexOf("isThreat(details.url)")).toBeLessThan(listener.indexOf("activeFor(details.webContentsId)"));
   });
 });
+
+describe("extension pages opened by sites", () => {
+  const { isWebAccessible, matchesPattern } = require("../../electron/web-accessible.cjs");
+  const mv3 = {
+    web_accessible_resources: [
+      { resources: ["/strictblock.html"], matches: ["<all_urls>"], use_dynamic_url: true },
+      { resources: ["img/*.png", "/widget.html"], matches: ["https://*.example.com/*"] },
+    ],
+  };
+
+  it("only allows files listed as web accessible for the page", () => {
+    expect(isWebAccessible(mv3, "/dashboard.html", "https://www.example.com/")).toBe(false);
+    expect(isWebAccessible(mv3, "/widget.html", "https://www.example.com/a")).toBe(true);
+    expect(isWebAccessible(mv3, "/img/logo.png", "https://example.com/")).toBe(true);
+    expect(isWebAccessible(mv3, "/widget.html", "https://evil.test/")).toBe(false);
+    expect(isWebAccessible(mv3, "/widget.html", "https://example.com.evil.test/")).toBe(false);
+    // Reachable only at the dynamic address.
+    expect(isWebAccessible(mv3, "/strictblock.html", "https://www.example.com/")).toBe(false);
+    expect(isWebAccessible({ web_accessible_resources: ["page.html"] }, "/page.html", "https://a.test/")).toBe(true);
+    expect(isWebAccessible({}, "/page.html", "https://a.test/")).toBe(false);
+  });
+
+  it("matches extension match patterns", () => {
+    expect(matchesPattern("<all_urls>", "https://a.test/x")).toBe(true);
+    expect(matchesPattern("*://*/*", "http://a.test/")).toBe(true);
+    expect(matchesPattern("https://a.test/docs/*", "https://a.test/blog")).toBe(false);
+    expect(matchesPattern("https://*.a.test/*", "https://a.test/")).toBe(true);
+    expect(matchesPattern("https://*.a.test/*", "https://xa.test/")).toBe(false);
+  });
+
+  it("checks every way a page opens tabs and windows", () => {
+    const main: string = require("node:fs").readFileSync(require("node:path").join(__dirname, "../../electron/main.cjs"), "utf8");
+    expect(main).toMatch(/!isNavigableUrl\(url\) \|\| !mayOpenFrom\(contents, url\)/);
+    expect(main).toMatch(/isNavigableUrl\(params\.linkURL\) && mayOpenFrom\(guest, params\.linkURL\)/);
+    expect(main).toMatch(/mayOpenWindow\(contents, referrer\.url\)/);
+    expect(main.match(/protectPopup: protectWindowContents/g)?.length).toBe(2);
+  });
+});
+
+describe("release workflow", () => {
+  it("gives the write token to the publishing step only", () => {
+    const workflow: string = require("node:fs").readFileSync(require("node:path").join(__dirname, "../../.github/workflows/release.yml"), "utf8");
+    const build = workflow.slice(workflow.indexOf("\n  build:"), workflow.indexOf("\n  publish:"));
+    const tokenLines = build.split("\n").filter((line) => line.includes("GH_TOKEN:"));
+    expect(tokenLines).toHaveLength(1);
+    expect(build.indexOf("GH_TOKEN:")).toBeGreaterThan(build.indexOf("- name: Build and publish"));
+    expect(build.indexOf("GH_TOKEN:")).toBeLessThan(build.indexOf("- name: Smoke test"));
+  });
+});
+
+describe("pop-up blocker in frames", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const read = (file: string): string => fs.readFileSync(path.join(__dirname, "../../electron", file), "utf8");
+
+  it("runs session preloads in iframes only with the sandbox on", () => {
+    expect(read("views.cjs")).toMatch(/sandbox: true, nodeIntegrationInSubFrames: true/);
+    expect(read("main.cjs")).toMatch(/sandbox: true,\s*\/\/[^\n]*\n\s*nodeIntegrationInSubFrames: true/);
+  });
+
+  it("counts only real clicks, reported before the window request", () => {
+    const preload = read("activation.preload.cjs");
+    expect(preload).toMatch(/event\.isTrusted/);
+    expect(preload).toMatch(/ipcRenderer\.sendSync\("page:activation"\)/);
+    expect(read("main.cjs")).toMatch(/event\.returnValue = null/);
+  });
+});

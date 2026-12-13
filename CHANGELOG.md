@@ -4,6 +4,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [S
 
 ## [Unreleased]
 
+### Fixed
+
+- A "Sign in with…" or payment button inside another site's frame can open its window again when clicked: the pop-up blocker did not see clicks in such frames.
+
+### Security
+
+- A site can no longer open an extension's internal pages (settings, dashboard) in a new tab: only the pages the extension makes web accessible for that site, as in Chrome.
+- The pop-up blocker only lets the frame the user clicked (or one of its parents) open a window: a click on a page no longer lets an ad's iframe open a popup.
+- Windows opened from an extension's popup get the same protections as other popups (pop-up blocker, malware lists, allowed addresses).
+- The release workflow gives its write token to the publishing step only.
+
 ## [0.15.0] - 2026-12-13
 
 ### Changed

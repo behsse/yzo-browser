@@ -23,6 +23,8 @@ const WEB_STORE_DETAIL_URL = `${WEB_STORE_ORIGIN}/detail/`;
  * @param {(win: Electron.BaseWindow | null) => Electron.WebContents | null} options.getUiOf Returns the UI
  *   renderer of a window.
  * @param {string} options.profile Normal profile folder (installs and choices live there).
+ * @param {(contents: Electron.WebContents) => void} [options.protectPopup] Applies Yzo's rules to an
+ *   extension popup's page (windows it opens, malware lists, schemes).
  * @param {boolean} [options.privateMode] Private instance: only the extensions allowed in private
  *   windows run, nothing can be installed, and the choices are read-only.
  * @returns {Promise<{
@@ -38,7 +40,7 @@ const WEB_STORE_DETAIL_URL = `${WEB_STORE_ORIGIN}/detail/`;
  *   contextMenuItems(contents: Electron.WebContents, params: Electron.ContextMenuParams): Electron.MenuItem[],
  * }>} Extension controller.
  */
-async function setupExtensions({ session, getWindow, getUi, getUiOf, profile, privateMode = false }) {
+async function setupExtensions({ session, getWindow, getUi, getUiOf, profile, protectPopup, privateMode = false }) {
   /**
    * Asks the UI to create a tab and waits for its page to exist.
    * @param {string | undefined} url Tab URL.
@@ -113,6 +115,7 @@ async function setupExtensions({ session, getWindow, getUi, getUiOf, profile, pr
   extensions.on("browser-action-popup-created", (popup) => {
     const popupWindow = popup.browserWindow;
     if (!popupWindow || popupWindow.isDestroyed()) return;
+    protectPopup?.(popupWindow.webContents);
     const ui = getUiOf(popup.parent ?? null) ?? getUi();
     ui?.send("extension:popup", true);
     popupWindow.once("closed", () => {
