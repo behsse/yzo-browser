@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [S
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-13
+
 ### Fixed
 
 - A "Sign in with…" or payment button inside another site's frame can open its window again when clicked: the pop-up blocker did not see clicks in such frames.
