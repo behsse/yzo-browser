@@ -363,7 +363,7 @@ export function TopBar({ floating = false }: { floating?: boolean }) {
               </button>
             )}
             <button className="topbar-host" title={url || t("sidebar.searchOrUrl")} onClick={() => ui.openCommandBar(url ? "current" : "new")}>
-              {url ? displayHost(url) : t("sidebar.searchOrUrl")}
+              <span className="topbar-host-text">{url ? displayHost(url) : t("sidebar.searchOrUrl")}</span>
             </button>
             {url && !isInternalUrl(url) && (
               <button

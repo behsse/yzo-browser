@@ -1,6 +1,7 @@
 {
   "common.close": "Fermer",
   "common.cancel": "Annuler",
+  "common.ok": "OK",
   "common.delete": "Supprimer",
   "common.rename": "Renommer",
   "common.copy": "Copier",
@@ -171,6 +172,12 @@
   "page.forward": "Suivant",
   "page.reload": "Recharger",
   "page.inspect": "Inspecter",
+  "page.dialogFrom": "{host} indique",
+  "page.stopDialogs": "Empêcher ce site d'afficher d'autres boîtes de dialogue",
+  "page.leaveTitle": "Quitter le site ?",
+  "page.leaveDetail": "{host} n'a peut-être pas enregistré vos modifications.",
+  "page.leave": "Quitter",
+  "page.stay": "Rester",
 
   "extensionInstall.title": "Ajouter une extension",
   "extensionInstall.add": "Ajouter l'extension",

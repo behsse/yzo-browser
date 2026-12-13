@@ -394,6 +394,8 @@ function popupWindowOptions(parent) {
       sandbox: true,
       // As in tabs (electron/views.cjs): session preloads run in iframes, still without Node.js.
       nodeIntegrationInSubFrames: true,
+      // Pages' alert() and confirm() are Yzo's own dialogs (electron/dialogs.preload.cjs).
+      disableDialogs: true,
     },
   };
 }
@@ -412,6 +414,95 @@ ipcMain.on("page:activation", (event) => {
   if (event.senderFrame) lastActivation.set(event.sender.id, { at: Date.now(), frame: event.senderFrame });
   event.returnValue = null;
 });
+/** Longest page text shown in a dialog, like Chrome's limit. */
+const DIALOG_TEXT_MAX = 2000;
+/**
+ * Dialogs per page (webContents id): how many each site showed, and the sites the user stopped.
+ * @type {Map<number, { shown: Map<string, number>, stopped: Set<string> }>}
+ */
+const pageDialogs = new Map();
+
+/**
+ * Window to attach a page's dialog to: the tab's window, or the popup itself.
+ * @param {Electron.WebContents} contents Page.
+ * @returns {Electron.BaseWindow | null} Window, or null when none is known.
+ */
+function dialogWindowOf(contents) {
+  return windowOf(contents) ?? electron.BrowserWindow.fromWebContents(contents) ?? currentContext()?.win ?? null;
+}
+
+// alert() and confirm() of a page (electron/dialogs.preload.cjs): the dialog names the site that shows
+// it, and from its second dialog offers to stop that site's dialogs on this page, so a page cannot
+// lock the window with one dialog after another.
+ipcMain.on("page:dialog", (event, kind, message) => {
+  const silent = kind === "confirm" ? false : null;
+  const contents = event.sender;
+  const frame = event.senderFrame;
+  if ((kind !== "alert" && kind !== "confirm") || typeof message !== "string" || !frame) {
+    event.returnValue = silent;
+    return;
+  }
+  const site = frame.origin;
+  if (!pageDialogs.has(contents.id)) {
+    pageDialogs.set(contents.id, { shown: new Map(), stopped: new Set() });
+    contents.once("destroyed", () => pageDialogs.delete(contents.id));
+  }
+  const dialogs = /** @type {{ shown: Map<string, number>, stopped: Set<string> }} */ (pageDialogs.get(contents.id));
+  if (dialogs.stopped.has(site)) {
+    event.returnValue = silent;
+    return;
+  }
+  const count = (dialogs.shown.get(site) ?? 0) + 1;
+  dialogs.shown.set(site, count);
+  const host = hostOf(frame.url) || site;
+  /** @type {Electron.MessageBoxOptions} */
+  const options = {
+    type: "none",
+    title: host,
+    message: t("page.dialogFrom", { host }),
+    detail: message.length > DIALOG_TEXT_MAX ? `${message.slice(0, DIALOG_TEXT_MAX)}…` : message,
+    buttons: kind === "confirm" ? [t("common.ok"), t("common.cancel")] : [t("common.ok")],
+    defaultId: 0,
+    cancelId: kind === "confirm" ? 1 : 0,
+    noLink: true,
+    ...(count > 1 && { checkboxLabel: t("page.stopDialogs") }),
+  };
+  const win = dialogWindowOf(contents);
+  (win && !win.isDestroyed() ? electron.dialog.showMessageBox(win, options) : electron.dialog.showMessageBox(options))
+    .then(({ response, checkboxChecked }) => {
+      if (checkboxChecked) dialogs.stopped.add(site);
+      event.returnValue = kind === "confirm" ? response === 0 : null;
+    })
+    .catch(() => {
+      event.returnValue = silent;
+    });
+});
+
+/**
+ * Asks before a page that wants to keep the user (beforeunload) is left, reloaded or closed by its own
+ * navigation: without an answer Electron silently cancels, and the address bar and reload do nothing.
+ * @param {Electron.WebContents} contents Tab, Peek or popup contents.
+ */
+function askBeforeLeaving(contents) {
+  contents.on("will-prevent-unload", (event) => {
+    const host = hostOf(contents.getURL());
+    const win = dialogWindowOf(contents);
+    /** @type {Electron.MessageBoxSyncOptions} */
+    const options = {
+      type: "question",
+      title: host,
+      message: t("page.leaveTitle"),
+      detail: t("page.leaveDetail", { host }),
+      buttons: [t("page.leave"), t("page.stay")],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+    };
+    const answer = win && !win.isDestroyed() ? electron.dialog.showMessageBoxSync(win, options) : electron.dialog.showMessageBoxSync(options);
+    if (answer === 0) event.preventDefault();
+  });
+}
+
 /** Sites the user let open popups without a click, until Yzo quits. */
 const popupSites = new Set();
 
@@ -426,6 +517,19 @@ function hostOf(url) {
   } catch {
     return "";
   }
+}
+
+/** Longest host shown whole in a popup's title bar. */
+const TITLE_HOST_MAX = 60;
+
+/**
+ * Shortens a long host from its start, so a title bar that cuts its end still shows the site's own
+ * domain ("…verify-account.example.com", not "accounts.google.com.verify-…").
+ * @param {string} host Host name.
+ * @returns {string} The host, or its end after "…".
+ */
+function elideHostStart(host) {
+  return host.length > TITLE_HOST_MAX ? `…${host.slice(host.length - TITLE_HOST_MAX + 1)}` : host;
 }
 
 /**
@@ -447,13 +551,14 @@ function sameOrigin(a, b) {
  * Tells whether the frame opening a window is the one the user acted in, or one of its parents, as in
  * Chrome: a click on the page does not let a frame of another site in it (an ad) open windows, and a
  * click on a sign-in button in another site's frame lets that frame open its window. The opener is
- * known by its referrer; a frame that sends none (opaque origin, no-referrer policy) counts as another
- * site's.
+ * known by its referrer. A link or window opened with "noreferrer" (or from a page whose policy sends
+ * none) gives no referrer: the click alone counts then, or such links would never open.
  * @param {Electron.WebFrameMain} clicked Frame the user acted in.
- * @param {string} openerUrl Referrer of the request.
- * @returns {boolean} True when the opener's origin is the clicked frame's or an ancestor's.
+ * @param {string} openerUrl Referrer of the request, "" when none was sent.
+ * @returns {boolean} True when the opener's origin is the clicked frame's or an ancestor's, or unknown.
  */
 function openerWasClicked(clicked, openerUrl) {
+  if (!openerUrl) return true;
   try {
     for (let frame = clicked; frame; frame = frame.parent) {
       if (sameOrigin(openerUrl, frame.url)) return true;
@@ -630,7 +735,7 @@ function showPopupAddress(popup) {
   const update = () => {
     if (popup.isDestroyed()) return;
     const url = popup.webContents.getURL();
-    const host = hostOf(url) || url || "about:blank";
+    const host = elideHostStart(hostOf(url)) || url || "about:blank";
     popup.setTitle(url.startsWith("http:") ? `${t("site.notSecure")} — ${host}` : host);
   };
   popup.on("page-title-updated", (event) => event.preventDefault());
@@ -664,6 +769,7 @@ function setupPopup(popup) {
  */
 function protectWindowContents(contents) {
   guardThreats(contents);
+  askBeforeLeaving(contents);
   contents.on("will-navigate", (event, url) => {
     if (!isNavigableUrl(url)) event.preventDefault();
   });
@@ -685,7 +791,7 @@ function setupPageContents(guest) {
   });
 
   routeWindowOpen(guest);
-
+  askBeforeLeaving(guest);
 
   guest.on("will-navigate", (event, url) => {
     if (!isNavigableUrl(url)) event.preventDefault();
@@ -1218,6 +1324,8 @@ app.whenReady().then(async () => {
   shield = setupShield({ session: tabsSession, dataPath: PRIVATE ? mainProfilePath() : app.getPath("userData"), readOnly: PRIVATE, isThreat: (url) => Boolean(threatOf(url)) });
   // Reports real clicks in every frame to the pop-up blocker.
   tabsSession.registerPreloadScript({ id: "yzo-activation", type: "frame", filePath: path.join(__dirname, "activation.preload.cjs") });
+  // Pages' alert() and confirm(): Yzo's dialogs, naming the site, that can be stopped.
+  tabsSession.registerPreloadScript({ id: "yzo-dialogs", type: "frame", filePath: path.join(__dirname, "dialogs.preload.cjs") });
   if (PRIVATE) {
     // No account, sync or updates. Only the extensions the user allowed in private windows run, in the
     // in-memory session.

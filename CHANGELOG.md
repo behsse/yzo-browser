@@ -4,6 +4,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [S
 
 ## [Unreleased]
 
+### Fixed
+
+- Links with `rel="noreferrer"` that open a new tab (common on links to other sites) and windows opened with `noreferrer` were blocked as popups even when clicked, since 0.15.1.
+- Reloading or leaving a page that asks to keep you (unsaved changes) did nothing; Yzo now asks "Leave site?".
+
+### Security
+
+- `alert()` and `confirm()` dialogs name the site that shows them, and from its second dialog you can stop that site's dialogs: a page could lock Yzo with one dialog after another, titled "Yzo", even after a restart.
+- A long address is cut at its start in the address bar and popup titles, so the site's real domain stays visible (`accounts.google.com.verify-….example.com` showed only its fake start).
+
 ## [0.15.1] - 2026-12-13
 
 ### Fixed

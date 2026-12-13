@@ -288,6 +288,9 @@ kbd {
   transform: translateX(-50%);
 }
 
+/* A long host is cut at its start, never its end: the site's own domain stays visible
+   ("…verify-account.example.com", not "accounts.google.com.verify-…"), as in Chrome. The
+   right-to-left box moves the cut to the left; the text itself stays left-to-right. */
 .topbar .topbar-host {
   display: block;
   width: auto;
@@ -296,8 +299,14 @@ kbd {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+  direction: rtl;
   color: var(--fg);
   font-size: 13px;
+}
+
+.topbar .topbar-host-text {
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 
 /* Space gradient behind the whole UI, masked over the pages (--page-holes, set by ViewHost). */

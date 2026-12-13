@@ -253,3 +253,48 @@ describe("pop-up blocker in frames", () => {
     expect(read("main.cjs")).toMatch(/event\.returnValue = null/);
   });
 });
+
+describe("page dialogs, leaving pages and long hosts", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const read = (file: string): string => fs.readFileSync(path.join(__dirname, "../..", file), "utf8");
+
+  it("turns Electron's dialogs off in tabs and popups, for Yzo's own", () => {
+    expect(read("electron/views.cjs")).toMatch(/disableDialogs: true/);
+    expect(read("electron/main.cjs")).toMatch(/disableDialogs: true/);
+    expect(read("electron/main.cjs")).toMatch(/id: "yzo-dialogs", type: "frame"/);
+    expect(read("electron/dialogs.preload.cjs")).toMatch(/ipcRenderer\.sendSync\("page:dialog"/);
+  });
+
+  it("names the site in a dialog and lets the user stop its dialogs", () => {
+    const main = read("electron/main.cjs");
+    expect(main).toMatch(/message: t\("page\.dialogFrom", \{ host \}\)/);
+    expect(main).toMatch(/count > 1 && \{ checkboxLabel: t\("page\.stopDialogs"\) \}/);
+    expect(main).toMatch(/if \(dialogs\.stopped\.has\(site\)\)/);
+  });
+
+  it("asks before leaving a page that wants to keep the user", () => {
+    const main = read("electron/main.cjs");
+    expect(main).toMatch(/contents\.on\("will-prevent-unload"/);
+    expect((main.match(/askBeforeLeaving\((guest|contents)\);/g) ?? []).length).toBe(2);
+  });
+
+  it("lets a link or window opened with noreferrer open after a click", () => {
+    expect(read("electron/main.cjs")).toMatch(/function openerWasClicked\(clicked, openerUrl\) \{\n  if \(!openerUrl\) return true;/);
+  });
+
+  it("cuts long hosts at their start, keeping the site's domain visible", () => {
+    expect(read("src/styles.css")).toMatch(/\.topbar \.topbar-host \{[^}]*direction: rtl;/);
+    expect(read("src/styles.css")).toMatch(/\.topbar \.topbar-host-text \{[^}]*direction: ltr;/);
+    expect(read("electron/main.cjs")).toMatch(/const host = elideHostStart\(hostOf\(url\)\)/);
+  });
+
+  it("has every new message in both languages", () => {
+    const en = JSON.parse(read("shared/locales/en.json"));
+    const fr = JSON.parse(read("shared/locales/fr.json"));
+    for (const key of ["common.ok", "page.dialogFrom", "page.stopDialogs", "page.leaveTitle", "page.leaveDetail", "page.leave", "page.stay"]) {
+      expect(en[key]).toBeTruthy();
+      expect(fr[key]).toBeTruthy();
+    }
+  });
+});

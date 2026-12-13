@@ -1,6 +1,7 @@
 {
   "common.close": "Close",
   "common.cancel": "Cancel",
+  "common.ok": "OK",
   "common.delete": "Delete",
   "common.rename": "Rename",
   "common.copy": "Copy",
@@ -171,6 +172,12 @@
   "page.forward": "Forward",
   "page.reload": "Reload",
   "page.inspect": "Inspect",
+  "page.dialogFrom": "{host} says",
+  "page.stopDialogs": "Don't let this site show more dialogs",
+  "page.leaveTitle": "Leave site?",
+  "page.leaveDetail": "{host} may not have saved your changes.",
+  "page.leave": "Leave",
+  "page.stay": "Stay",
 
   "extensionInstall.title": "Add extension",
   "extensionInstall.add": "Add extension",
