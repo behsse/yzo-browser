@@ -383,7 +383,7 @@ function setupDownloads({ session, profile, privateMode, getUi, broadcast, getWi
           shell.showItemInFolder(record.path);
           return true;
         case "copyLink":
-          clipboard.writeText(record.url);
+          void Promise.resolve(clipboard.writeText(record.url)).catch(() => {});
           return true;
         case "pause":
           item?.pause();

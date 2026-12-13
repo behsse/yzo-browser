@@ -2,7 +2,7 @@
 
 A desktop browser inspired by Arc, rebuilt "clean room" from an analysis of Arc for Windows. No Arc code, image or asset is copied: only observed behavior, data shapes and enumerations served as reference. The analysis notes stay local (`re/` folder, excluded from the repository).
 
-Stack: Electron 43 in its [castLabs ECS](https://github.com/castlabs/electron-releases) build (Chromium + Widevine, like `ArcCore.dll`) · React 19 · TypeScript 7 · Vite 8 · Vitest 5.
+Stack: Electron 45 in its [castLabs ECS](https://github.com/castlabs/electron-releases) build (Chromium + Widevine, like `ArcCore.dll`) · React 19 · TypeScript 7 · Vite 8 · Vitest 5.
 
 ## Features
 

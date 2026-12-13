@@ -332,7 +332,7 @@ function buildPageMenu(guest, params) {
     template.push(
       { label: t("page.openInNewTab"), click: () => host?.send("tab:open", { url: params.linkURL, background: true }) },
       { label: t("common.peek"), click: () => host?.send("peek:open", { url: params.linkURL }) },
-      { label: t("common.copyLink"), click: () => clipboard.writeText(params.linkURL) },
+      { label: t("common.copyLink"), click: () => void Promise.resolve(clipboard.writeText(params.linkURL)).catch(() => {}) },
       { type: "separator" },
     );
   }
@@ -485,6 +485,12 @@ const certificateChoices = new Map();
 // "Don't send" as the default, and remembers the answer for the site until it quits.
 app.on("select-client-certificate", (event, contents, url, certificates, callback) => {
   event.preventDefault();
+  // Since Electron 45 the event also comes for Yzo's own requests (updates, lists, favicons), with no
+  // page: those never send a certificate.
+  if (!contents) {
+    callback();
+    return;
+  }
   const host = hostOf(url);
   const remembered = certificateChoices.get(host);
   if (remembered !== undefined) {

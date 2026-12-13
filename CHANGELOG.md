@@ -4,6 +4,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [S
 
 ## [Unreleased]
 
+### Changed
+
+- Electron 45 (castLabs 45.5.0+wvcus, with Widevine) instead of 43: Electron only patches its last three major versions, and 43 stops receiving security fixes when 46 ships.
+- The account session is stored with the asynchronous OS keychain API (the synchronous one is removed in Electron 46). Sessions saved by earlier versions are read as before.
+
+### Security
+
+- Client certificate requests from Yzo's own connections (updates, lists, favicons), which Electron 45 now reports too, never send a certificate.
+
 ## [0.14.1] - 2026-12-12
 
 ### Security

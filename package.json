@@ -52,7 +52,7 @@
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
-    "electron": "github:castlabs/electron-releases#v43.8.13+wvcus",
+    "electron": "github:castlabs/electron-releases#v45.5.0+wvcus",
     "electron-builder": "26.18.0",
     "react": "19.3.0",
     "react-dom": "19.3.0",
@@ -85,7 +85,7 @@
       "LICENSE"
     ],
     "asar": true,
-    "electronVersion": "43.8.13+wvcus",
+    "electronVersion": "45.5.0+wvcus",
     "electronDownload": {
       "mirror": "https://github.com/castlabs/electron-releases/releases/download/"
     },

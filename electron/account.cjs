@@ -49,20 +49,26 @@ function createAccount({ userDataPath, defaultServerUrl }) {
   let session = null;
   let serverUrl = defaultServerUrl;
 
+  /** Whether the OS keychain can encrypt (asynchronous safeStorage: the synchronous one goes in Electron 46). */
+  let keychain = false;
+
   /** Persists the session encrypted by the OS keychain; skipped when no keychain is available. */
-  const save = () => {
-    if (!session || !safeStorage.isEncryptionAvailable()) return;
+  const save = async () => {
+    if (!session || !keychain) return;
     const json = JSON.stringify({ ...session, vaultKey: session.vaultKey.toString("base64") });
-    fs.writeFileSync(file, safeStorage.encryptString(json), { mode: 0o600 });
+    fs.writeFileSync(file, await safeStorage.encryptStringAsync(json), { mode: 0o600 });
   };
 
-  /** Restores a saved session at startup. */
-  const load = () => {
+  /** Restores a saved session at startup; re-encrypts it when the keychain's key changed. */
+  const load = async () => {
     try {
-      if (!safeStorage.isEncryptionAvailable() || !fs.existsSync(file)) return;
-      const data = JSON.parse(safeStorage.decryptString(fs.readFileSync(file)));
+      keychain = await safeStorage.isAsyncEncryptionAvailable();
+      if (!keychain || !fs.existsSync(file)) return;
+      const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(fs.readFileSync(file));
+      const data = JSON.parse(result);
       session = { ...data, vaultKey: Buffer.from(data.vaultKey, "base64") };
       serverUrl = session.serverUrl;
+      if (shouldReEncrypt) await save();
     } catch {
       session = null;
     }
@@ -141,12 +147,14 @@ function createAccount({ userDataPath, defaultServerUrl }) {
     return { vaultKey, recoveryKey };
   };
 
-  load();
+  /** Saved session restored; every method waits for it. */
+  const ready = load();
 
   return {
-    /** @returns {{ signedIn: boolean, email: string | null, serverUrl: string, keychain: boolean }} */
-    status() {
-      return { signedIn: Boolean(session), email: session?.email ?? null, serverUrl, keychain: safeStorage.isEncryptionAvailable() };
+    /** @returns {Promise<{ signedIn: boolean, email: string | null, serverUrl: string, keychain: boolean }>} */
+    async status() {
+      await ready;
+      return { signedIn: Boolean(session), email: session?.email ?? null, serverUrl, keychain };
     },
 
     /**
@@ -156,6 +164,7 @@ function createAccount({ userDataPath, defaultServerUrl }) {
      * @param {unknown} passwordInput Password (stays on the device).
      */
     async signUp(serverUrlInput, emailInput, passwordInput) {
+      await ready;
       const base = normalizeServerUrl(serverUrlInput);
       const { email, password } = credentials(emailInput, passwordInput);
       const { authKey, wrapKey } = await crypto.deriveKeys(email, password);
@@ -166,7 +175,7 @@ function createAccount({ userDataPath, defaultServerUrl }) {
       const { vaultKey, recoveryKey } = await setupVault(base, token, wrapKey);
       session = { serverUrl: base, email, token, vaultKey };
       serverUrl = base;
-      save();
+      await save();
       return { email, recoveryKey };
     },
 
@@ -178,6 +187,7 @@ function createAccount({ userDataPath, defaultServerUrl }) {
      * @returns {Promise<{ email: string, recoveryKey: string | null }>} recoveryKey only when a vault had to be created.
      */
     async signIn(serverUrlInput, emailInput, passwordInput) {
+      await ready;
       const base = normalizeServerUrl(serverUrlInput);
       const { email, password } = credentials(emailInput, passwordInput);
       const { authKey, wrapKey } = await crypto.deriveKeys(email, password);
@@ -198,18 +208,20 @@ function createAccount({ userDataPath, defaultServerUrl }) {
       } else throw new AccountError("keys_failed");
       session = { serverUrl: base, email, token, vaultKey };
       serverUrl = base;
-      save();
+      await save();
       return { email, recoveryKey };
     },
 
     /** Ends the session on the server (best effort) and forgets it locally. */
     async signOut() {
+      await ready;
       if (session) await authed("/api/auth/sign-out", { method: "POST", body: {} }).catch(() => {});
       clear();
     },
 
     /** Deletes the account and all its data on the server, then signs out. */
     async deleteAccount() {
+      await ready;
       const res = await authed("/api/account", { method: "DELETE" });
       if (res.status !== 200) throw new AccountError("delete_failed");
       clear();
@@ -221,6 +233,7 @@ function createAccount({ userDataPath, defaultServerUrl }) {
      * @returns {Promise<{ accepted: {recordId: string, version: number}[], conflicts: {recordId: string, version: number}[], cursor: number }>}
      */
     async push(records) {
+      await ready;
       if (!session) throw new AccountError("signed_out");
       if (!Array.isArray(records) || records.length === 0 || records.length > 500) throw new AccountError("invalid_records");
       const vaultKey = session.vaultKey;
@@ -242,6 +255,7 @@ function createAccount({ userDataPath, defaultServerUrl }) {
      * @returns {Promise<{ records: { recordId: string, json: string | null, deleted: boolean, version: number }[], cursor: number, hasMore: boolean, rejected: number }>}
      */
     async pull(since) {
+      await ready;
       if (!session) throw new AccountError("signed_out");
       const cursor = Number.isInteger(since) && since >= 0 ? since : 0;
       const res = await authed(`/api/sync/pull?since=${cursor}`);
