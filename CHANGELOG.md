@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [S
 
 ## [Unreleased]
 
+## [0.15.2] - 2026-12-13
+
 ### Fixed
 
 - Links with `rel="noreferrer"` that open a new tab (common on links to other sites) and windows opened with `noreferrer` were blocked as popups even when clicked, since 0.15.1.
